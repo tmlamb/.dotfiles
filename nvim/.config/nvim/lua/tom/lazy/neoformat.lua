@@ -33,7 +33,7 @@ return {
 
       -- ,'TextChanged','InsertLeave'
       autocmd({'BufWritePre'}, {
-        pattern = {'*.cjs', '*.mjs', '*.js', '*.ts', '*.jsx', '*.tsx', '*.css', '*.scss', '*.html', '*.json', '*.yaml', '*.yml', '*.md', '*.go'},
+        pattern = {'*.cjs', '*.mjs', '*.js', '*.ts', '*.jsx', '*.tsx', '*.css', '*.scss', '*.html', '*.json', '*.yaml', '*.yml', '*.md', '*.go', '*.c'},
         command = ':Neoformat'
       })
     end

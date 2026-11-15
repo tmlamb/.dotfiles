@@ -1,0 +1,207 @@
+{
+  "version": 3,
+  "skills": {
+    "teach": {
+      "source": "mattpocock/skills",
+      "sourceType": "github",
+      "sourceUrl": "https://github.com/mattpocock/skills.git",
+      "skillPath": "skills/productivity/teach/SKILL.md",
+      "skillFolderHash": "3fd617b610e59acbb99644de1ef37e394ff53cd1",
+      "pluginName": "mattpocock-skills",
+      "installedAt": "2026-06-28T23:32:43.334Z",
+      "updatedAt": "2026-11-14T20:29:48.528Z"
+    },
+    "expo-skill-eval": {
+      "source": "expo/skills",
+      "sourceType": "github",
+      "sourceUrl": "https://github.com/expo/skills.git",
+      "skillPath": ".claude/skills/expo-skill-eval/SKILL.md",
+      "skillFolderHash": "917e6e615ee99824de8b1144a701b7703af905c3",
+      "installedAt": "2026-08-08T22:50:18.840Z",
+      "updatedAt": "2026-11-14T20:29:48.576Z"
+    },
+    "eas-app-stores": {
+      "source": "expo/skills",
+      "sourceType": "github",
+      "sourceUrl": "https://github.com/expo/skills.git",
+      "skillPath": "plugins/expo/skills/eas-app-stores/SKILL.md",
+      "skillFolderHash": "770b1cc9401d2250fe9d6c4796d9688dd02dcc65",
+      "installedAt": "2026-08-08T22:50:18.841Z",
+      "updatedAt": "2026-11-14T20:29:48.609Z"
+    },
+    "eas-hosting": {
+      "source": "expo/skills",
+      "sourceType": "github",
+      "sourceUrl": "https://github.com/expo/skills.git",
+      "skillPath": "plugins/expo/skills/eas-hosting/SKILL.md",
+      "skillFolderHash": "4a7d21fe18d592acec5e04d879d9bdab46e7c623",
+      "installedAt": "2026-08-08T22:50:18.851Z",
+      "updatedAt": "2026-11-14T20:29:48.628Z"
+    },
+    "eas-observe": {
+      "source": "expo/skills",
+      "sourceType": "github",
+      "sourceUrl": "https://github.com/expo/skills.git",
+      "skillPath": "plugins/expo/skills/eas-observe/SKILL.md",
+      "skillFolderHash": "e20c4f3629f6a3315012c2332ed7b4508b1f4bd0",
+      "installedAt": "2026-08-08T22:50:18.852Z",
+      "updatedAt": "2026-11-14T20:29:48.664Z"
+    },
+    "eas-simulator": {
+      "source": "expo/skills",
+      "sourceType": "github",
+      "sourceUrl": "https://github.com/expo/skills.git",
+      "skillPath": "plugins/expo/skills/eas-simulator/SKILL.md",
+      "skillFolderHash": "b5145c58fe75f2d367794aa092d2e760bc644d39",
+      "installedAt": "2026-08-08T22:50:18.853Z",
+      "updatedAt": "2026-11-14T20:29:48.693Z"
+    },
+    "eas-update-insights": {
+      "source": "expo/skills",
+      "sourceType": "github",
+      "sourceUrl": "https://github.com/expo/skills.git",
+      "skillPath": "plugins/expo/skills/eas-update-insights/SKILL.md",
+      "skillFolderHash": "163b1737ea20a7a9339a0f9e82eb0a5a023a3452",
+      "installedAt": "2026-08-08T22:50:18.853Z",
+      "updatedAt": "2026-11-14T20:29:48.719Z"
+    },
+    "eas-workflows": {
+      "source": "expo/skills",
+      "sourceType": "github",
+      "sourceUrl": "https://github.com/expo/skills.git",
+      "skillPath": "plugins/expo/skills/eas-workflows/SKILL.md",
+      "skillFolderHash": "0459d72201e6b44ac9c5a95f09f0f6f03fe52be3",
+      "installedAt": "2026-08-08T22:50:18.853Z",
+      "updatedAt": "2026-11-14T20:29:48.742Z"
+    },
+    "expo-app-clip": {
+      "source": "expo/skills",
+      "sourceType": "github",
+      "sourceUrl": "https://github.com/expo/skills.git",
+      "skillPath": "plugins/expo/skills/expo-app-clip/SKILL.md",
+      "skillFolderHash": "564bec34c0e8e731629845638498fad5f34990f2",
+      "installedAt": "2026-08-08T22:50:18.854Z",
+      "updatedAt": "2026-11-14T20:29:48.762Z"
+    },
+    "expo-brownfield": {
+      "source": "expo/skills",
+      "sourceType": "github",
+      "sourceUrl": "https://github.com/expo/skills.git",
+      "skillPath": "plugins/expo/skills/expo-brownfield/SKILL.md",
+      "skillFolderHash": "564d52000289eb63bc01c0850ba96827f6a26f86",
+      "installedAt": "2026-08-08T22:50:18.854Z",
+      "updatedAt": "2026-11-14T20:29:48.791Z"
+    },
+    "expo-data-fetching": {
+      "source": "expo/skills",
+      "sourceType": "github",
+      "sourceUrl": "https://github.com/expo/skills.git",
+      "skillPath": "plugins/expo/skills/expo-data-fetching/SKILL.md",
+      "skillFolderHash": "ace9c515cf77cc64ed4b7f86d4269f29b095220e",
+      "installedAt": "2026-08-08T22:50:18.855Z",
+      "updatedAt": "2026-11-14T20:29:48.818Z"
+    },
+    "expo-dev-client": {
+      "source": "expo/skills",
+      "sourceType": "github",
+      "sourceUrl": "https://github.com/expo/skills.git",
+      "skillPath": "plugins/expo/skills/expo-dev-client/SKILL.md",
+      "skillFolderHash": "96cda3c2a6f87c89361e8c6c3de0be7f978b07e2",
+      "installedAt": "2026-08-08T22:50:18.855Z",
+      "updatedAt": "2026-11-14T20:29:48.837Z"
+    },
+    "expo-dom": {
+      "source": "expo/skills",
+      "sourceType": "github",
+      "sourceUrl": "https://github.com/expo/skills.git",
+      "skillPath": "plugins/expo/skills/expo-dom/SKILL.md",
+      "skillFolderHash": "b12e0ec0f6432d222f8e181f54d7dec51901b92b",
+      "installedAt": "2026-08-08T22:50:18.856Z",
+      "updatedAt": "2026-11-14T20:29:48.853Z"
+    },
+    "expo-examples": {
+      "source": "expo/skills",
+      "sourceType": "github",
+      "sourceUrl": "https://github.com/expo/skills.git",
+      "skillPath": "plugins/expo/skills/expo-examples/SKILL.md",
+      "skillFolderHash": "0bee90b88b83e60ca815a4c0f573f97496578792",
+      "installedAt": "2026-08-08T22:50:18.856Z",
+      "updatedAt": "2026-11-14T20:29:48.875Z"
+    },
+    "expo-module": {
+      "source": "expo/skills",
+      "sourceType": "github",
+      "sourceUrl": "https://github.com/expo/skills.git",
+      "skillPath": "plugins/expo/skills/expo-module/SKILL.md",
+      "skillFolderHash": "aee7717c4c9de61f90fafd681e858526af9a84dc",
+      "installedAt": "2026-08-08T22:50:18.856Z",
+      "updatedAt": "2026-11-14T20:29:48.904Z"
+    },
+    "expo-native-ui": {
+      "source": "expo/skills",
+      "sourceType": "github",
+      "sourceUrl": "https://github.com/expo/skills.git",
+      "skillPath": "plugins/expo/skills/expo-native-ui/SKILL.md",
+      "skillFolderHash": "d0d24668885ca08e684537cc68177a5aee5e9328",
+      "installedAt": "2026-08-08T22:50:18.856Z",
+      "updatedAt": "2026-11-14T20:29:48.938Z"
+    },
+    "expo-project-structure": {
+      "source": "expo/skills",
+      "sourceType": "github",
+      "sourceUrl": "https://github.com/expo/skills.git",
+      "skillPath": "plugins/expo/skills/expo-project-structure/SKILL.md",
+      "skillFolderHash": "6d66527fff2dbc83bc4a0507efa3d7624348e7b0",
+      "installedAt": "2026-08-08T22:50:18.857Z",
+      "updatedAt": "2026-11-14T20:29:48.956Z"
+    },
+    "expo-router": {
+      "source": "expo/skills",
+      "sourceType": "github",
+      "sourceUrl": "https://github.com/expo/skills.git",
+      "skillPath": "plugins/expo/skills/expo-router/SKILL.md",
+      "skillFolderHash": "8cd9ea211801328aa92de55991050297da1b4706",
+      "installedAt": "2026-08-08T22:50:18.857Z",
+      "updatedAt": "2026-11-14T20:29:48.984Z"
+    },
+    "expo-ui": {
+      "source": "expo/skills",
+      "sourceType": "github",
+      "sourceUrl": "https://github.com/expo/skills.git",
+      "skillPath": "plugins/expo/skills/expo-ui/SKILL.md",
+      "skillFolderHash": "b6bc44b9efb0dc3d211c58c59761c93c38a8f9e5",
+      "installedAt": "2026-08-08T22:50:18.858Z",
+      "updatedAt": "2026-11-14T20:29:49.010Z"
+    },
+    "expo-upgrade": {
+      "source": "expo/skills",
+      "sourceType": "github",
+      "sourceUrl": "https://github.com/expo/skills.git",
+      "skillPath": "plugins/expo/skills/expo-upgrade/SKILL.md",
+      "skillFolderHash": "35fc11a00bd8cd233e9914e57399d03da6ef5772",
+      "installedAt": "2026-08-08T22:50:18.858Z",
+      "updatedAt": "2026-11-14T20:29:49.040Z"
+    },
+    "expo-web-to-native": {
+      "source": "expo/skills",
+      "sourceType": "github",
+      "sourceUrl": "https://github.com/expo/skills.git",
+      "skillPath": "plugins/expo/skills/expo-web-to-native/SKILL.md",
+      "skillFolderHash": "ee6dd9edf5cd3a3dc081599304c6efafd633ca1a",
+      "installedAt": "2026-08-08T22:50:18.859Z",
+      "updatedAt": "2026-11-14T20:29:49.063Z"
+    },
+    "expo-migrate-module": {
+      "source": "expo/skills",
+      "sourceType": "github",
+      "sourceUrl": "https://github.com/expo/skills.git",
+      "skillPath": "plugins/expo-experiments/skills/expo-migrate-module/SKILL.md",
+      "skillFolderHash": "45aa536eaa6d9e44481d9613336af9b2fa1b0bf8",
+      "installedAt": "2026-08-08T22:50:18.859Z",
+      "updatedAt": "2026-11-14T20:29:49.085Z"
+    }
+  },
+  "dismissed": {
+    "findSkillsPrompt": true
+  }
+}
