@@ -1,6 +1,6 @@
 #!/usr/bin/env zsh
 if [[ -z $STOW_FOLDERS ]]; then
-    STOW_FOLDERS="bin,nvim,personal,zsh,tmux,sway,ghostty,git,opencode,pi"
+    STOW_FOLDERS="bin,nvim,personal,zsh,tmux,sway,ghostty,git,pi,pi-broker"
 fi
 
 if [[ -z $DOTFILES ]]; then

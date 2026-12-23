@@ -1,0 +1,15 @@
+[Unit]
+Description=Pi model inference for sandboxed sessions
+Requires=pi-broker.socket
+After=pi-broker.socket
+
+[Service]
+ExecStart=%h/.local/bin/node %h/.local/lib/pi-broker/main.mjs
+WorkingDirectory=/
+Environment=PI_CODING_AGENT_DIR=%h/.pi/agent
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+RestrictSUIDSGID=yes
+LimitCORE=0
+TimeoutStopSec=10

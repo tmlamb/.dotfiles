@@ -134,8 +134,8 @@ confirm_session_clean() {
 
 finish_context_flow() {
     local dir="$1" action="$2" session answer branch metadata
-    [[ ! -L "$dir" && ! -L "$dir/.zipline.json" && "${dir%/*}" -ef "$WORKSPACES" ]] &&
-        is_context_dir "$dir" || die "invalid context: $dir"
+    [[ ! -L "$dir" && ! -L "$dir/.zipline.json" && "${dir%/*}" -ef "$WORKSPACES" ]] || die "invalid context: $dir"
+    is_context_dir "$dir" || die "invalid context: $dir"
     session=$(context_session_id "$dir") || session=''
     if [[ -n "$session" ]]; then
         printf 'Warning: this will close tmux session %s and all its windows.\n' "$(session_name_for_dir "$dir")" >&2
@@ -222,7 +222,7 @@ regenerate_context_files() {
     if ! jq -r --arg marker "$marker" '
         $marker, "", "# Context: \(.name)", "", "Shared branch: `\(.branch)`", "",
         "Work directly in the listed worktrees. Treat each repository independently.", "",
-        "- Read each worktree’s AGENTS.md, if present, before editing files there.",
+        "- Read AGENTS.md in each worktree, if present, before editing files there.",
         "- Run Git commands, tests, and builds from the relevant worktree.",
         "- Do not modify other worktrees or branches unless explicitly requested.",
         (.repos[] | "", "## \(.repo_root | split("/") | last)", "",
@@ -254,8 +254,9 @@ pick_context_repos() {
     local dir="${1:-}" header='tab: select | ctrl-n: clone repository'
 
     # Reload the same filtered list and preserve Tab selections by repo name.
-    local init='source "$ZIPLINE_SCRIPT"; load_config'
-    local reload='list_context_candidates "$ZIPLINE_CONTEXT_DIR"'
+    # fzf expands these variables in its child shell.
+    # shellcheck disable=SC2016
+    local init='source "$ZIPLINE_SCRIPT"; load_config' reload='list_context_candidates "$ZIPLINE_CONTEXT_DIR"'
     list_context_candidates "$dir" | ZIPLINE_SCRIPT="$(realpath "$0")" ZIPLINE_CONTEXT_DIR="$dir" \
         fzf --multi --prompt='repos> ' --delimiter=$'\t' --with-nth=1 --id-nth=1 \
             --header="$header" --with-shell='bash -c' --bind='tab:toggle+up,btab:toggle+down' \

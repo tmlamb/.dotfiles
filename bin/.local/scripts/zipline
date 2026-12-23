@@ -3,9 +3,16 @@ set -uo pipefail
 
 # Resolve the actual script location even when installed with Stow.
 lib=$(dirname "$(realpath "${BASH_SOURCE[0]}")")/../lib/zipline
-for module in core ui git github workspace worktree context sync tmux; do
-    source "$lib/$module.sh" || exit 1
-done
+# Keep imports explicit so ShellCheck can follow shared variables across modules.
+source "$lib/core.sh" || exit 1
+source "$lib/ui.sh" || exit 1
+source "$lib/git.sh" || exit 1
+source "$lib/github.sh" || exit 1
+source "$lib/workspace.sh" || exit 1
+source "$lib/worktree.sh" || exit 1
+source "$lib/context.sh" || exit 1
+source "$lib/sync.sh" || exit 1
+source "$lib/tmux.sh" || exit 1
 
 usage() {
     printf '%s\n' \

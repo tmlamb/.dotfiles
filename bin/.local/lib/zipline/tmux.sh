@@ -71,6 +71,25 @@ session_editors_clean() {
     done
 }
 
+start_agent_pane() {
+    local target=$1 selected=$2 context=$3
+    if [[ $ZIPLINE_SANDBOX == false ]]; then
+        tmux send-keys -t "$target" "$ZIPLINE_AGENT" Enter
+        return
+    fi
+    # Mark the entire session before resolving grants. A failed setup must not
+    # leave a shell that treats this as an ordinary, unsandboxed session.
+    local session scope
+    session=$(tmux display-message -pt "$target" '#{session_id}') || die 'cannot identify sandbox session'
+    tmux set-option -t "$session" @zipline-sandbox pending || die 'cannot mark sandbox session'
+    scope=$(/usr/bin/bash -p "$lib/sandbox-agent.sh" --describe "$WORKSPACES" "$selected" "$context" \
+        "$ZIPLINE_SANDBOX_NETWORK") || die 'cannot resolve sandbox scope'
+    tmux set-option -t "$session" @zipline-sandbox "$scope" || die 'cannot save sandbox scope'
+    tmux set-option -w -t "$target" remain-on-exit on || die 'failed to configure sandbox pane'
+    tmux respawn-pane -k -t "$target" -c "${context:-$selected}" \
+        /usr/bin/bash -p "$lib/sandbox-agent.sh" --agent "$scope" "$ZIPLINE_AGENT" || die 'failed to start sandbox pane'
+}
+
 setup_worktree_windows() {
     local session_name="$1"
     local selected="$2"
@@ -81,7 +100,7 @@ setup_worktree_windows() {
     context_dir=$(matching_context_for_worktree "$selected" 2>/dev/null || true)
     agent_window=$(tmux neww -dP -F '#{window_id}' -t "$session_name" -n "$ZIPLINE_AGENT" -c "${context_dir:-$selected}") \
         || die "failed to create agent tmux window"
-    tmux send-keys -t "$agent_window" "$ZIPLINE_AGENT" Enter
+    start_agent_pane "$agent_window" "$selected" "$context_dir"
 
     shell_window=$(tmux neww -dP -F '#{window_id}' -t "$session_name" -c "$selected") \
         || die "failed to create shell tmux window"
@@ -95,7 +114,7 @@ setup_context_windows() {
     local repo_root worktree_dir window_name window_id
 
     tmux rename-window -t "$session_name:1" "$ZIPLINE_AGENT"
-    tmux send-keys -t "$session_name:1" "$ZIPLINE_AGENT" Enter
+    start_agent_pane "$session_name:1" "$context_dir" "$context_dir"
 
     while IFS=$'\t' read -r repo_root worktree_dir; do
         [[ -n "$repo_root" && -n "$worktree_dir" ]] || continue

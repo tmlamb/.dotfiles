@@ -1,0 +1,10 @@
+[Unit]
+Description=Local Pi model broker socket
+
+[Socket]
+ListenStream=%t/pi-broker.sock
+SocketMode=0600
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

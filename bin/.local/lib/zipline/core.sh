@@ -12,8 +12,17 @@ load_config() {
     ZIPLINE_WORKSPACES=${ZIPLINE_WORKSPACES:-$HOME/workspaces}
     ZIPLINE_EDITOR=${ZIPLINE_EDITOR:-vim}
     ZIPLINE_AGENT=${ZIPLINE_AGENT:-pi}
+    ZIPLINE_SANDBOX=${ZIPLINE_SANDBOX-false}
+    ZIPLINE_SANDBOX_NETWORK=${ZIPLINE_SANDBOX_NETWORK-none}
     if [[ -f "$config" ]]; then
+        # User configuration lives outside the repository.
+        # shellcheck source=/dev/null
         source "$config" || die "failed to load $config"
+    fi
+    [[ $ZIPLINE_SANDBOX == true || $ZIPLINE_SANDBOX == false ]] || die 'ZIPLINE_SANDBOX must be true or false'
+    if [[ $ZIPLINE_SANDBOX == true ]]; then
+        [[ $ZIPLINE_SANDBOX_NETWORK == none || $ZIPLINE_SANDBOX_NETWORK == host ]] || die 'invalid sandbox network mode'
+        [[ $ZIPLINE_AGENT =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.+-]*$ ]] || die 'sandbox agent must be a single executable name'
     fi
     WORKSPACES=${ZIPLINE_WORKSPACES%/}
     [[ "$WORKSPACES" == /* ]] || die 'ZIPLINE_WORKSPACES must be an absolute path'

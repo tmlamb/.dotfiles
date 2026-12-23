@@ -46,14 +46,15 @@ list_workspaces() {
 render_workspaces() {
     workspace_sessions | awk -F '\t' '
         FILENAME == "-" {
-            sessions[$2] = "[session]\t" ($1 ? "● " : "  ") "\t" $3
+            label = ($2 == ENVIRON["ZIPLINE_CURRENT_SESSION"] ? " \033[2m(current)\033[0m" : "")
+            sessions[$2] = "[session]\t" ($1 ? "● " : "  ") "\t" label "\t" $3
             next
         }
         /^\$[0-9]+$/ {
             if ($0 in sessions) print sessions[$0]
             next
         }
-        { print "[dir]\t\t" $0 }
+        { print "[dir]\t\t\t" $0 }
     ' - "$ZIPLINE_SNAPSHOT"
 }
 
@@ -63,12 +64,15 @@ refresh_workspaces() {
     cmp -s "$ZIPLINE_SNAPSHOT.next" "$ZIPLINE_SNAPSHOT.rows" && return 0
     mv "$ZIPLINE_SNAPSHOT.next" "$ZIPLINE_SNAPSHOT.rows" || return
     # Pin the cursor for live updates only, not for query edits.
+    # fzf evaluates the action in its own shell.
+    # shellcheck disable=SC2016
     printf '%s\n' 'track-current+reload-sync(cat "$ZIPLINE_SNAPSHOT.rows")'
 }
 
 pick_workspace() (
-    export ZIPLINE_SCRIPT="$(realpath "$0")"
-    local -x ZIPLINE_SNAPSHOT
+    local -x ZIPLINE_SCRIPT
+    ZIPLINE_SCRIPT=$(realpath "$0") || die 'cannot locate Zipline script'
+    local -x ZIPLINE_SNAPSHOT ZIPLINE_CURRENT_SESSION=''
     local snapshot_dir
     snapshot_dir=$(mktemp -d) || die 'cannot create workspace list'
     trap 'rm -rf -- "$snapshot_dir"' EXIT
@@ -81,7 +85,8 @@ pick_workspace() (
     if [[ -n ${TMUX_PANE:-} ]]; then
         local origin format='#{client_pid}:#{session_id}:#{window_id}'
         origin=$(tmux display-message -p -t "$TMUX_PANE" "$format" 2>/dev/null)
-        if [[ $origin =~ ^[0-9]+:\$[0-9]+:@[0-9]+$ ]]; then
+        if [[ $origin =~ ^[0-9]+:(\$[0-9]+):@[0-9]+$ ]]; then
+            ZIPLINE_CURRENT_SESSION=${BASH_REMATCH[1]}
             picker_options+=(--bind="every(0.5):transform:tmux list-clients -F '$format' | grep -Fxq '$origin' || echo abort")
         fi
     fi
@@ -92,8 +97,10 @@ pick_workspace() (
     while true; do
         # Keep matching sessions closest to the bottom prompt.
         render_workspaces >"$ZIPLINE_SNAPSHOT.rows" || return 1
-        output=$(fzf --layout=default --no-sort --delimiter=$'\t' \
-            --with-nth='{2}{3..}' --accept-nth=$'{1}\t{3..}' --id-nth=1,3.. --bind='change:untrack-current' \
+        # Defer expansion of action variables to fzf's child shell.
+        # shellcheck disable=SC2016
+        output=$(fzf --ansi --layout=default --no-sort --delimiter=$'\t' \
+            --with-nth='{2}{4..}{3}' --accept-nth=$'{1}\t{4..}' --id-nth=1,4.. --bind='change:untrack-current' \
             --with-shell='bash -c' --bind='every(1):transform:source "$ZIPLINE_SCRIPT"; refresh_workspaces' \
             --info=hidden --bind='result:transform-prompt:echo "workspace [$FZF_MATCH_COUNT/$FZF_TOTAL_COUNT]> "' \
             --expect="$(IFS=,; echo "${keys[*]}")" \

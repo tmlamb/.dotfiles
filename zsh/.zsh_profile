@@ -22,7 +22,7 @@ addToPathFront $HOME/.local/go/bin
 addToPathFront $HOME/go/bin
 addToPathFront $HOME/.pulumi/bin
 addToPathFront /usr/local/go/bin
-addToPathFront $HOME/tom/.opencode/bin
 
 bindkey -s ^f "zipline\n"
+source "$HOME/.local/lib/zipline/pi.zsh"
 

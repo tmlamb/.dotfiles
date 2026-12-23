@@ -1,0 +1,516 @@
+#!/usr/bin/bash -p
+set -euo pipefail
+umask 077
+export PATH=/usr/bin LC_ALL=C
+unset CDPATH
+
+# The launcher owns the policy. Zipline supplies paths, never Bubblewrap flags.
+main() {
+    parse_arguments "$@"
+    check_host
+    locate_runtimes
+    select_workspace
+    plan_workspace_mounts
+    if [[ $keep_cwd == true ]]; then preserve_working_directory; fi
+    local digest
+    digest=$(scope_identity | sha256sum)
+    state=$state_root/projects/${digest%% *}
+    build_sandbox
+    if [[ $network == host ]]; then share_host_network; fi
+    if [[ $broker == true ]]; then grant_model_access; fi
+    if [[ ${command[0]} == pi ]]; then
+        inherit_pi_profile
+        if [[ -t 0 && -t 1 ]]; then relay_resize; fi
+    elif [[ ${command[0]} == bash && ${#command[@]} == 1 && -t 0 && -t 1 ]]; then
+        # Give interactive Bash a private controlling PTY for job control.
+        # Never pass user arguments through script's shell parser.
+        command=(/usr/bin/script -qe -c 'exec /usr/bin/bash' /dev/null)
+        relay_resize
+    fi
+    reject_nested_mounts
+    prepare_state
+    if [[ $broker == true && ${ZIPLINE_UNREAD:-} == 1 && -n ${TMUX:-} && ${TMUX_PANE:-} =~ ^%[0-9]+$ ]]; then
+        connect_unread_indicator
+    fi
+
+    printf 'sandbox: writable checkout %s\n' "${checkouts[@]}" >&2
+    printf 'sandbox: network %s | state %s\n' "$network" "$state" >&2
+    exec /usr/bin/bwrap "${bwrap[@]}" --remount-ro / -- "${command[@]}"
+}
+
+die() {
+    printf 'sandbox: %s\n' "$*" >&2
+    exit 1
+}
+
+usage() {
+    printf '%s\n' 'Usage: sandbox [--repo DIR] [--broker] [--network none|host] [--] COMMAND [ARG...]' \
+        '       sandbox --context DIR --worktree DIR [--worktree DIR ...] [--broker] [--network none|host] COMMAND ...' \
+        'Use --keep-cwd to start in the current directory within the granted scope.' \
+        'Defaults: nearest checkout, no network. Host model access: sandbox --broker pi'
+}
+
+parse_arguments() {
+    network=none
+    broker=false
+    context=
+    requested_paths=()
+    linked_only=false
+    keep_cwd=false
+
+    while (($#)); do
+        case $1 in
+            --help) usage; exit 0 ;;
+            --broker) broker=true; shift ;;
+            --keep-cwd) keep_cwd=true; shift ;;
+            --repo|--worktree)
+                [[ -n ${2:-} ]] || die 'missing repository'
+                if [[ $1 == --worktree ]]; then linked_only=true; fi
+                requested_paths+=("$2")
+                shift 2 ;;
+            --context)
+                [[ -n ${2:-} ]] || die 'missing context'
+                context=$2
+                shift 2 ;;
+            --network)
+                (($# >= 2)) || die 'missing network mode'
+                network=$2
+                shift 2 ;;
+            --) shift; break ;;
+            -*) die "unknown option: $1" ;;
+            *) break ;;
+        esac
+    done
+    (($#)) || { usage >&2; exit 1; }
+    [[ $network == none || $network == host ]] || die 'expected network mode none or host'
+    command=("$@")
+}
+
+# NUL termination lets us reject even a trailing newline before Bash strips it.
+resolve() {
+    local path
+    IFS= read -r -d '' path < <(realpath -ez -- "$1") || die "cannot resolve $1"
+    [[ $path != *[[:cntrl:]]* ]] || die 'control character in path'
+    printf '%s' "$path"
+}
+
+paths_overlap() {
+    # Compare whole components: /work/app is not a parent of /work/apple.
+    [[ $1/ == "$2/"* || $2/ == "$1/"* ]]
+}
+
+check_host() {
+    local link
+    ((EUID != 0)) || die 'do not run as root'
+    [[ -x /usr/bin/bwrap ]] || die 'install bubblewrap'
+    for link in bin sbin lib lib64; do
+        [[ /$link -ef /usr/$link ]] || die "unsupported system layout: /$link"
+    done
+    home=$(resolve "$HOME")
+    [[ $home == /home/* && ${home#/home/} != */* && $home != /home/agent && -O $home ]] ||
+        die 'expected a user-owned /home/USER'
+    state_root=$home/.local/state/sandbox
+}
+
+locate_runtimes() {
+    local version cli
+    pi_install=$home/.pi/agent/install
+    read -r version < "$pi_install/current-version" || die 'managed Pi installation required'
+    [[ $version =~ ^[a-zA-Z0-9][a-zA-Z0-9._+-]*$ ]] || die 'invalid Pi release'
+    release=$(resolve "$pi_install/releases/$version")
+    cli=$(resolve "$release/node_modules/.bin/pi")
+    [[ $release == "$pi_install/releases/$version" && $cli == "$release/"* && -x $cli ]] ||
+        die 'invalid Pi installation'
+
+    node=$(resolve "$home/.local/bin/node")
+    npm=$(resolve "$home/.local/lib/node_modules/npm")
+    [[ -x $node && -f $node && -f $npm/bin/npm-cli.js && -f $npm/bin/npx-cli.js ]] ||
+        die 'missing Node or npm runtime'
+}
+
+# Workspace selection and grants ------------------------------------------------
+
+select_workspace() {
+    local root
+    if [[ -n $context ]]; then
+        ((${#requested_paths[@]})) || die 'empty context'
+        linked_only=true
+        context=$(resolve "$context")
+        cwd=$context
+    elif ((${#requested_paths[@]})); then
+        ((${#requested_paths[@]} == 1)) || die 'multiple grants require a context'
+        cwd=$(resolve "${requested_paths[0]}")
+    else
+        # Preserve the caller's subdirectory. Don't run Git against project
+        # configuration on the host just to discover the checkout root.
+        cwd=$(resolve .)
+        root=$cwd
+        while [[ $root == "$home/"* && ! -e $root/.git && ! -L $root/.git ]]; do
+            root=${root%/*}
+        done
+        requested_paths=("$root")
+    fi
+}
+
+preserve_working_directory() {
+    local tree
+    cwd=$(resolve .)
+    # Context grants cover only the context root and the selected files there.
+    if [[ $cwd == "$context" ]]; then return; fi
+    for tree in "${checkouts[@]}"; do
+        if [[ $cwd/ == "$tree/"* ]]; then return; fi
+    done
+    die "current directory is outside the Zipline sandbox scope: $cwd"
+}
+
+validate_workspace_dir() {
+    local path=$1 reserved
+    [[ $path == "$home/"* && -d $path && -O $path ]] || die "expected a user-owned directory below home: $path"
+    for reserved in "$state_root" "$pi_install" "$node" "$npm"; do
+        if paths_overlap "$path" "$reserved"; then die "grant overlaps $reserved"; fi
+    done
+}
+
+mount_metadata() {
+    local path=$1
+    [[ ! -L $path && ( -f $path || -d $path ) && $(resolve "$path") == "$path" ]] || die "unsafe metadata: $path"
+    workspace_mounts+=(--ro-bind "$path" "$path")
+}
+
+plan_linked_metadata() {
+    local tree=$1 bare=${1%/*}/.bare admin entry line
+    [[ $tree != "$bare" && -d $bare && -O $bare && ! -L $bare ]] || die "not a Zipline worktree: $tree"
+    [[ -f $bare/HEAD && -d $bare/objects && -d $bare/refs ]] || die 'missing common Git metadata'
+
+    # The checkout controls its .git pointer. Require the host registration
+    # to point back here before exposing this worktree's index.
+    IFS= read -r line < "$tree/.git" || die 'invalid gitfile'
+    admin=${line#gitdir: }
+    [[ $line == "gitdir: $admin" && ${admin%/*} == "$bare/worktrees" ]] || die 'invalid gitfile path'
+    [[ -d $admin && $(resolve "$admin") == "$admin" ]] || die 'invalid worktree registration'
+    for entry in commondir gitdir HEAD; do
+        [[ -f $admin/$entry && ! -L $admin/$entry ]] || die "missing worktree $entry"
+    done
+    [[ $(<"$admin/commondir") == ../.. && $(<"$admin/gitdir") == "$tree/.git" ]] ||
+        die 'mismatched worktree registration'
+
+    # Share history, not the entire .bare directory (config, hooks, sibling indexes).
+    mount_roots+=("$bare")
+    mount_metadata "$tree/.git"
+    mount_metadata "$admin"
+    for entry in HEAD objects refs packed-refs shallow; do
+        if [[ -e $bare/$entry || -L $bare/$entry ]]; then mount_metadata "$bare/$entry"; fi
+    done
+}
+
+plan_checkout() {
+    local tree=$1 root=${1%/*} prior
+    validate_workspace_dir "$tree"
+    if [[ -n $context ]] && paths_overlap "$root" "$context"; then die 'context overlaps repository'; fi
+    for prior in "${checkouts[@]}"; do
+        if paths_overlap "${prior%/*}" "$root"; then die 'overlapping repository roots'; fi
+    done
+
+    # Order matters: overlay the read-only gitfile *after* the writable checkout.
+    checkouts+=("$tree")
+    mount_roots+=("$tree")
+    workspace_mounts+=(--bind "$tree" "$tree")
+    [[ ! -L $tree/.git ]] || die 'symlinked .git'
+    if [[ -f $tree/.git ]]; then
+        plan_linked_metadata "$tree"
+    elif [[ $linked_only == true || ! -d $tree/.git || ! -f $tree/.git/HEAD ]]; then
+        die "expected a registered worktree or standalone checkout: $tree"
+    fi
+}
+
+plan_workspace_mounts() {
+    local file path tree
+    checkouts=()
+    workspace_mounts=()
+    mount_roots=(/usr "$state_root" "$release" "$npm")
+
+    # Starting in a context grants only the two files, not the directory.
+    if [[ -n $context ]]; then
+        validate_workspace_dir "$context"
+        mount_roots+=("$context")
+        for file in .zipline.json AGENTS.md; do
+            [[ -f $context/$file ]] || die "missing context file: $file"
+            mount_metadata "$context/$file"
+        done
+    fi
+    for path in "${requested_paths[@]}"; do
+        tree=$(resolve "$path")
+        plan_checkout "$tree"
+    done
+}
+
+reject_nested_mounts() {
+    # Bubblewrap binds recursively. An unexpected submount widens the grant.
+    local mounts encoded target root
+    mounts=$(findmnt --raw --noheadings --output TARGET) || die 'cannot inspect mount table'
+    while IFS= read -r encoded; do
+        printf -v target '%b' "$encoded"
+        [[ $target != "$state_root" ]] || die "unexpected state mount: $target"
+        for root in "${mount_roots[@]}"; do
+            [[ $target != "$root/"* ]] || die "unexpected nested mount: $target"
+        done
+    done <<< "$mounts"
+}
+
+# Persistent state ------------------------------------------------------------
+
+scope_identity() {
+    if [[ -n $context ]]; then
+        # Changing membership changes the trust boundary. Reordering does not.
+        printf 'context\0%s\0' "$context"
+        printf '%s\0' "${checkouts[@]}" | sort -z
+    else
+        printf %s "${checkouts[0]}"
+    fi
+}
+
+ensure_state_dir() {
+    local dir=$1 mode
+    [[ ! -L $dir ]] || die "symlink in state path: $dir"
+    [[ -e $dir ]] || mkdir -m 700 -- "$dir"
+    [[ -d $dir && -O $dir ]] || die "unsafe state directory: $dir"
+    mode=$(stat -c %a -- "$dir")
+    (( (8#$mode & 0022) == 0 )) || die "shared writable state directory: $dir"
+    if [[ $dir == "$state_root"* ]]; then
+        [[ $mode == 700 ]] || die "expected private mode 0700: $dir"
+    fi
+}
+
+prepare_state() {
+    local dir
+    # Check each parent before descending rather than following links with mkdir -p.
+    for dir in "$home/.local" "$home/.local/state" "$state_root" "$state_root/projects" "$state" "$state"/{home,agent,cache}; do
+        ensure_state_dir "$dir"
+    done
+    if [[ ! -e $state/repository ]]; then
+        (set -C; printf '%s\n' ${context:+"$context"} "${checkouts[@]}" > "$state/repository")
+    fi
+}
+
+# Bubblewrap policy -----------------------------------------------------------
+
+prepare_descriptors() {
+    local fd gid
+    # Keep standard I/O and Bash's script descriptor (255, closed on exec).
+    for fd in /proc/"$$"/fd/*; do
+        fd=${fd##*/}
+        if ((fd > 2 && fd != 255)); then exec {fd}>&-; fi
+    done
+    gid=$(id -g)
+    exec 3<<<"agent:x:$EUID:$gid:Sandbox:/home/agent:/bin/bash"
+    exec 4<<<"agent:x:$gid:"
+    exec 5<<<$'127.0.0.1 localhost\n::1 localhost'
+    exec 6<<<$'passwd: files\ngroup: files\nhosts: files dns'
+}
+
+build_sandbox() {
+    local var
+    prepare_descriptors
+    bwrap=(
+        --unshare-all --unshare-user --disable-userns --cap-drop ALL
+        --die-with-parent --new-session --clearenv
+
+        --ro-bind /usr /usr --tmpfs /usr/local --remount-ro /usr/local
+        --symlink usr/bin /bin --symlink usr/bin /sbin
+        --symlink usr/lib /lib --symlink usr/lib /lib64
+        --proc /proc --dev /dev --tmpfs /tmp --tmpfs /run --perms 0700 --dir /run/agent
+        --ro-bind-data 3 /etc/passwd --ro-bind-data 4 /etc/group
+        --ro-bind-data 5 /etc/hosts --ro-bind-data 6 /etc/nsswitch.conf
+
+        --ro-bind "$release" /opt/pi/release
+        --symlink ../release/node_modules/.bin/pi /opt/pi/bin/pi
+        --ro-bind "$node" /opt/node/bin/node
+        --ro-bind "$npm" /opt/node/lib/node_modules/npm
+        --symlink ../lib/node_modules/npm/bin/npm-cli.js /opt/node/bin/npm
+        --symlink ../lib/node_modules/npm/bin/npx-cli.js /opt/node/bin/npx
+
+        --bind "$state/home" /home/agent
+        --bind "$state/agent" /var/lib/pi-agent
+        --bind "$state/cache" /var/cache/agent
+        "${workspace_mounts[@]}" --chdir "$cwd"
+
+        --setenv PATH /opt/pi/bin:/opt/node/bin:/usr/bin --setenv SHELL /bin/bash
+        --setenv USER agent --setenv LOGNAME agent --setenv LANG C.UTF-8 --setenv TMPDIR /tmp
+        --setenv HOME /home/agent --setenv PI_CODING_AGENT_DIR /var/lib/pi-agent --setenv PI_OFFLINE 1
+        --setenv XDG_CONFIG_HOME /home/agent/.config --setenv XDG_DATA_HOME /home/agent/.local/share
+        --setenv XDG_STATE_HOME /home/agent/.local/state --setenv XDG_CACHE_HOME /var/cache/agent
+        --setenv XDG_RUNTIME_DIR /run/agent
+    )
+    for var in TERM COLORTERM; do
+        if [[ ${!var:-} =~ ^[a-zA-Z0-9._+-]{1,64}$ ]]; then bwrap+=(--setenv "$var" "${!var}"); fi
+    done
+}
+
+share_host_network() {
+    local resolver cert
+    resolver=$(resolve /etc/resolv.conf)
+    cert=$(resolve /etc/ssl/cert.pem)
+    bwrap+=(--share-net --ro-bind "$resolver" /etc/resolv.conf
+        --ro-bind "$cert" /etc/ssl/cert.pem
+        --symlink ../cert.pem /etc/ssl/certs/ca-certificates.crt)
+}
+
+# Only follow Stow links to the corresponding resource, never to arbitrary
+# host paths. Mount into a fresh tree, not underneath sandbox-controlled state.
+share_pi_resource() {
+    local path=$1 dest=$2 source relative=${1#"$home/"}
+    [[ -e $path || -L $path ]] || return 0
+    source=$(resolve "$path")
+    if [[ $source != "$path" && $source != "$home/.dotfiles/pi/$relative" &&
+          $source != "$home/.dotfiles/agents/$relative" ]]; then
+        die "unexpected Pi resource link: $path"
+    fi
+    [[ -f $source || -d $source ]] || die "invalid Pi resource: $path"
+    mount_roots+=("$source")
+    bwrap+=(--ro-bind "$source" "/opt/pi-profile/$dest")
+}
+
+inherit_pi_profile() {
+    local agent=$home/.pi/agent name dir path prefs='{}'
+    for name in AGENTS.override.md AGENTS.md AGENTS.MD CLAUDE.md CLAUDE.MD SYSTEM.md APPEND_SYSTEM.md keybindings.json; do
+        share_pi_resource "$agent/$name" "$name"
+    done
+    for name in extensions themes prompts skills agent-skills; do
+        dir=$agent/$name
+        if [[ $name == agent-skills ]]; then dir=$home/.agents/skills; fi
+        for path in "$dir"/*; do
+            share_pi_resource "$path" "$name/${path##*/}"
+        done
+    done
+    share_pi_resource "$agent/npm/node_modules" npm/node_modules
+
+    # Pass only display/interaction preferences and npm package declarations.
+    # Nulls reset previously inherited preferences when removed on the host.
+    if [[ -e $agent/settings.json ]]; then
+        [[ -f $agent/settings.json ]] || die 'expected Pi settings file'
+        prefs=$(<"$agent/settings.json")
+    fi
+    prefs=$(jq -ce '
+        {theme, quietStartup, tuiMode, fullscreenExitOutput, fullscreenScrollbar,
+         fullscreenCopyOnSelect, fullscreenWheelScrollLines, editorPaddingX,
+         outputPad, autocompleteMaxVisible, showHardwareCursor,
+         terminal: (.terminal | if . then {showImages, imageWidthCells, clearOnShrink,
+            showTerminalProgress, hyperlinks, images, trueColor} else null end),
+         images: (.images | if . then {autoResize, blockImages} else null end),
+         markdown: (.markdown | if . then {codeBlockIndent, mermaid} else null end),
+         hideThinkingBlock, collapseChangelog, enableSkillCommands,
+         steeringMode, followUpMode, doubleEscapeAction, treeFilterMode,
+         packages: [ .packages[]? | if type == "object" then
+            {source, extensions, skills, themes, prompts, autoload} else . end
+            | select((if type == "object" then .source else . end)
+            | test("^npm:(@[a-zA-Z0-9._-]+/)?[a-zA-Z0-9._-]+(@[a-zA-Z0-9._+~-]+)?$")) ],
+         extensions, skills, themes, prompts}
+        | (.extensions, .skills, .themes, .prompts) |=
+            [ .[]? | select(test("^[+!-]")) ]
+        | (.terminal, .images, .markdown, .packages[]) |=
+            if type == "object" then with_entries(select(.value != null)) else . end
+    ' <<<"$prefs") || die 'invalid Pi preferences (jq required)'
+    exec 7<<<"$prefs"
+    bwrap+=(--ro-bind-data 7 /opt/pi-profile/preferences.json --setenv PI_SANDBOX_NETWORK "$network")
+    command=(bash -euc "$(declare -f start_pi); start_pi \"\$@\"" sandbox-pi "${command[@]}")
+}
+
+# Runs INSIDE Bubblewrap. Never read or modify the project's settings or links
+# on the host. Keep private Pi state writable and the shared resources read-only.
+start_pi() {
+    local profile=/opt/pi-profile agent=$PI_CODING_AGENT_DIR name link tmp
+    for name in "$profile"/*; do
+        [[ $name != "$profile/preferences.json" ]] || continue
+        link=$agent/${name##*/}
+        if [[ $name == "$profile/agent-skills" ]]; then
+            mkdir -p "$HOME/.agents"
+            link=$HOME/.agents/skills
+        fi
+        if [[ -L $link && $(readlink "$link") == "$name" ]]; then continue; fi
+        ln -sT "$name" "$link" || { echo "sandbox: move conflicting local resource: $link" >&2; exit 1; }
+    done
+    local settings=$agent/settings.json
+    if [[ -L $settings || ( -e $settings && ! -f $settings ) ]]; then
+        echo 'sandbox: expected a regular sandbox settings file' >&2
+        exit 1
+    fi
+    local input=$settings
+    if [[ ! -e $input ]]; then input=/dev/null; fi
+    tmp=$(mktemp "$agent/.settings.XXXXXXXX")
+    if ! jq -es --slurpfile host "$profile/preferences.json" '
+        if length > 1 then error("invalid sandbox settings") else .[0] // {} end
+        | . + $host[0] | with_entries(select(.value != null))
+    ' "$input" > "$tmp"; then
+        rm -f "$tmp"
+        exit 1
+    fi
+    mv -T "$tmp" "$settings"
+    exec "$@"
+}
+
+# One FIFO per invocation. Only the host knows the pane ID and tmux socket.
+# Bubblewrap holds the writer open for its lifetime, including between events.
+connect_unread_indicator() {
+    local dir
+    dir=$(mktemp -d "${XDG_RUNTIME_DIR:-/run/user/$EUID}/zipline-unread.XXXXXXXX")
+    mkfifo -m 600 "$dir/events"
+    exec 8<>"$dir/events"
+    listen_unread "$dir" "$TMUX_PANE" <"$dir/events" 8>&- &
+    bwrap+=(--sync-fd 8 --ro-bind "$dir/events" /run/agent/zipline-unread
+        --setenv ZIPLINE_UNREAD 1)
+}
+
+listen_unread() {
+    local dir=$1 pane=$2 event flag=@zipline-unread hook='pane-focus-in[731]'
+    local viewed='#{&&:#{pane_active},#{&&:#{window_active_clients},#{m:*focused*,#{client_flags}}}}'
+    trap 'rm -f "$dir/events"; rmdir "$dir"
+        tmux set-hook -put "$pane" "$hook" ";" set-option -put "$pane" "$flag" 2>/dev/null || :' EXIT
+    tmux set-hook -pt "$pane" "$hook" "set-option -pu $flag" ';' set-option -put "$pane" "$flag"
+    # $$ is the launching shell, replaced by bwrap. Don't replay queued bytes after exit.
+    while IFS= read -rN1 event && kill -0 "$$" 2>/dev/null; do
+        case $event in
+            1) tmux set-option -pFt "$pane" "$flag" "#{?${viewed},,1}" ;;
+            0) tmux set-option -put "$pane" "$flag" ;;
+            *) continue ;;
+        esac
+        # Bound host process creation even if a project floods the FIFO.
+        sleep .05
+    done
+}
+
+relay_resize() {
+    # The outer terminal still reports its dimensions, but --new-session
+    # doesn't receive SIGWINCH. Relay changes entirely inside the PID namespace.
+    command=(/usr/bin/python3 -IS -c '
+import os, signal, sys, time
+size = os.get_terminal_size(1)
+parent = os.getpid()
+# Reparent the monitor to the namespace init. script waits for all children.
+child = os.fork()
+if child:
+    _, status = os.waitpid(child, 0)
+    if status:
+        sys.exit(1)
+    os.execvp(sys.argv[1], sys.argv[1:])
+if os.fork():
+    os._exit(0)
+while True:
+    time.sleep(0.1)
+    current = os.get_terminal_size(1)
+    if current != size:
+        os.kill(parent, signal.SIGWINCH)
+        size = current
+' "${command[@]}")
+}
+
+grant_model_access() {
+    local socket=${XDG_RUNTIME_DIR:-/run/user/$EUID}/pi-broker.sock extension
+    [[ ${command[0]} == pi ]] || die '--broker requires pi as the command'
+    [[ -S $socket && -O $socket && ! -L $socket ]] || die 'start pi-broker.socket with systemctl --user'
+    extension=$(resolve "$home/.local/lib/pi-broker/extension.ts")
+    # Mount only the inference socket, never the host's runtime directory.
+    bwrap+=(--ro-bind "$socket" /run/agent/pi-broker.sock --ro-bind "$extension" /opt/pi-broker/extension.ts)
+    command=(pi -e /opt/pi-broker/extension.ts "${command[@]:1}")
+}
+
+main "$@"

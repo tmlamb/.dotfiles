@@ -1,4 +1,4 @@
-# Tom's Agent Instructions
+# Agent Instructions
 
 These are common instructions for agents across all scenarios.
 

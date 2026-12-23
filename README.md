@@ -1,10 +1,14 @@
 # .dotfiles
 
+## Sandbox
+
+Try `ZIPLINE_SANDBOX=true zipline` with a **new** tmux session. The agent pane and manual `pi` commands in configured Zsh shells run in Bubblewrap; editor and shell stay on the host. The agent gets the selected worktree or matching context, read-only Git metadata and the local model broker, without general network access by default. For manual use, run `sandbox bash` (offline) or `sandbox --broker pi`. Install `bin` and `pi-broker` and start the user socket as described in the guide. See [setup and security limits](docs/sandbox.md) before use.
+
 ## Zipline
 
 `zipline` (`zl` in Zsh) opens directories, Git worktrees and multi-repository contexts in tmux. Run `zl help` for commands. Install the `bin` Stow package to get the launcher and its Bash libraries together. Requires Bash 4+, Git, jq, fzf and tmux with `base-index 1`. GitHub CLI is only needed to populate the GitHub repository picker.
 
-For Pi alerts, run `stow --no-folding pi` from this repo and `/reload` in existing Pi sessions. With tmux `focus-events on`, **●** marks a session with an unseen Pi response or interactive prompt. Focus the Pi pane to clear it. Unread sessions appear closest to the prompt when Zipline opens; dots update live without reordering the list.
+For Pi alerts, run `stow --no-folding pi` from this repo and `/reload` in existing host Pi sessions. For sandboxed Pi, restart the Zipline agent pane to connect its notification pipe. With tmux `focus-events on`, **●** marks a session with an unseen Pi response or interactive prompt. Focus the Pi pane to clear it. Unread sessions appear closest to the prompt when Zipline opens; dots update live without reordering the list.
 
 For editor support and type checking, run these commands from the repo root. This development setup is optional and works before or after installing Pi:
 
@@ -34,6 +38,8 @@ Optional settings in `~/.config/zipline/config` (sourced as Bash):
 ZIPLINE_WORKSPACES="$HOME/workspaces"
 ZIPLINE_EDITOR=vim
 ZIPLINE_AGENT=pi
+ZIPLINE_SANDBOX=false           # set true for new sandboxed agent panes
+ZIPLINE_SANDBOX_NETWORK=none    # host explicitly shares unrestricted networking
 ZIPLINE_ROOTS=("$HOME" "$HOME/personal" "$HOME/work" "$ZIPLINE_WORKSPACES" "$ZIPLINE_WORKSPACES/learn" "$HOME/.dotfiles")
 ```
 
