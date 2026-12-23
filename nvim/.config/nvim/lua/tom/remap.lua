@@ -23,7 +23,9 @@ vim.keymap.set("i", "jj", "<Esc>")
 -- vim.keymap.set('i', '<Esc>', '<Nop>', { noremap = true, silent = true })
 
 vim.keymap.set("n", "Q", "<nop>")
-vim.keymap.set("n", "<C-f>", "<cmd>silent !tmux neww tmux-sessionizer<CR>")
+vim.keymap.set("n", "<C-f>", function()
+    vim.fn.system({ "tmux", "neww", "-c", vim.fn.getcwd(), "zipline" })
+end)
 vim.keymap.set("n", "<leader>f", vim.lsp.buf.format)
 
 vim.keymap.set("n", "<C-k>", "<cmd>cnext<CR>zz")

@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+# Resolve the actual script location even when installed with Stow.
+lib=$(dirname "$(realpath "${BASH_SOURCE[0]}")")/../lib/zipline
+for module in core ui git github workspace worktree context sync tmux; do
+    source "$lib/$module.sh" || exit 1
+done
+
+usage() {
+    printf '%s\n' \
+        'Usage: zipline [directory | command]' \
+        '  (no arguments)   Pick a workspace (Ctrl-N clone, Ctrl-G new context)' \
+        '                   Ctrl-E edits the current context when available' \
+        '  clone            Clone a repository and open its default worktree' \
+        '  worktree         Select or add a worktree for the current or a chosen repo' \
+        '  context          Manage a related context or create a new one' \
+        '  context new      Choose repositories and one shared branch' \
+        '  context list     List context directories' \
+        '  context add      Add one or more repositories to a context' \
+        '  context remove   Remove a repository from a context' \
+        '  context archive  Hide a context directory from the workspace picker' \
+        '  context restore  Show an archived context directory again' \
+        '  context delete   Delete a context and safely remove its worktrees' \
+        '  sync             Fetch and safely fast-forward the current worktree or context' \
+        '  help             Show this help' \
+        'Use ./name for a directory named like a command.'
+}
+
+main() {
+    local cmd=${1:-}
+    if (( $# > 2 )) || [[ $# == 2 && "$cmd" != context ]]; then
+        usage >&2
+        exit 1
+    fi
+    case "$cmd" in
+        help|-h|--help) usage; return ;;
+        -*) die "unknown option: $cmd" ;;
+    esac
+    load_config
+    require_command jq
+    if [[ "$cmd" == context && ${2:-} == list ]]; then
+        list_contexts
+        return
+    fi
+    require_command git
+    require_command tmux
+    if [[ "$cmd" == sync ]]; then
+        sync_current
+        return
+    fi
+    require_command fzf
+    case "$cmd" in
+        '') pick_workspace ;;
+        clone) create_repo_flow ;;
+        worktree) open_worktree ;;
+        context) context_command "${2:-}" ;;
+        *) handle_selected_dir "$cmd" ;;
+    esac
+}
+
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+    main "$@"
+fi

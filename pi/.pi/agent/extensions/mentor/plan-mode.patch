@@ -1,0 +1,131 @@
+--- a/plan-mode/index.ts
++++ b/plan-mode/index.ts
+@@ -52,6 +52,20 @@
+ export default function planModeExtension(pi: ExtensionAPI): void {
+ 	let planModeEnabled = false;
+ 	let executionMode = false;
++	let suspended = false;
++	let session: ExtensionContext | undefined;
++
++	// Mentor owns tool selection while active. Preserve the plan for later.
++	const unsubscribe = pi.events.on("mentor:active", (active) => {
++		suspended = active === true;
++		if (!session) return;
++		if (planModeEnabled) {
++			if (suspended) restoreNormalModeTools();
++			else enablePlanModeTools();
++		}
++		updateStatus(session);
++	});
++	pi.on("session_shutdown", () => unsubscribe());
+ 	let todoItems: TodoItem[] = [];
+ 	let toolsBeforePlanMode: string[] | undefined;
+ 
+@@ -62,6 +76,11 @@
+ 	});
+ 
+ 	function updateStatus(ctx: ExtensionContext): void {
++		if (suspended) {
++			ctx.ui.setStatus("plan-mode", undefined);
++			ctx.ui.setWidget("plan-todos", undefined);
++			return;
++		}
+ 		// Footer status
+ 		if (executionMode && todoItems.length > 0) {
+ 			const completed = todoItems.filter((t) => t.completed).length;
+@@ -127,6 +146,10 @@
+ 	}
+ 
+ 	function togglePlanMode(ctx: ExtensionContext): void {
++		if (suspended) {
++			ctx.ui.notify("Plan mode is paused during mentoring.", "info");
++			return;
++		}
+ 		planModeEnabled = !planModeEnabled;
+ 		executionMode = false;
+ 		todoItems = [];
+@@ -166,7 +189,7 @@
+ 
+ 	// Block destructive bash commands in plan mode
+ 	pi.on("tool_call", async (event) => {
+-		if (!planModeEnabled || event.toolName !== "bash") return;
++		if (suspended || !planModeEnabled || event.toolName !== "bash") return;
+ 
+ 		const command = event.input.command as string;
+ 		if (!isSafeCommand(command)) {
+@@ -179,12 +202,12 @@
+ 
+ 	// Filter out stale plan mode context when not in plan mode
+ 	pi.on("context", async (event) => {
+-		if (planModeEnabled) return;
++		if (planModeEnabled && !suspended) return;
+ 
+ 		return {
+ 			messages: event.messages.filter((m) => {
+ 				const msg = m as AgentMessage & { customType?: string };
+-				if (msg.customType === "plan-mode-context") return false;
++				if (msg.customType === "plan-mode-context" || (suspended && msg.customType === "plan-execution-context")) return false;
+ 				if (msg.role !== "user") return true;
+ 
+ 				const content = msg.content;
+@@ -205,7 +228,7 @@
+ 	// background task notifications, skip it: the context from the last prompt is still in the
+ 	// conversation, and adding it again on every notification would only repeat it.
+ 	pi.on("before_agent_start", async (event) => {
+-		if (event.messageType !== "user") return;
++		if (suspended || event.messageType !== "user") return;
+ 
+ 		if (planModeEnabled) {
+ 			return {
+@@ -256,7 +279,7 @@
+ 
+ 	// Track progress after each turn
+ 	pi.on("turn_end", async (event, ctx) => {
+-		if (!executionMode || todoItems.length === 0) return;
++		if (suspended || !executionMode || todoItems.length === 0) return;
+ 		if (!isAssistantMessage(event.message)) return;
+ 
+ 		markCompletedSteps(getTextContent(event.message), todoItems);
+@@ -267,6 +290,7 @@
+ 
+ 	// Handle plan completion and plan mode UI
+ 	pi.on("agent_end", async (event, ctx) => {
++		if (suspended) return;
+ 		// Check if execution is complete
+ 		if (executionMode && todoItems.length > 0) {
+ 			// Fallback: the model wrapped up without [DONE:n] tags ("All steps complete").
+@@ -351,12 +375,14 @@
+ 	});
+ 
+ 	// Restore state on session start/resume
+-	pi.on("session_start", async (_event, ctx) => {
+-		if (pi.getFlag("plan") === true) {
+-			planModeEnabled = true;
+-		}
+-
+-		const entries = ctx.sessionManager.getEntries();
++	function restorePlan(ctx: ExtensionContext, startup: boolean) {
++		if (session && planModeEnabled && !suspended) restoreNormalModeTools();
++		session = ctx;
++		planModeEnabled = startup && pi.getFlag("plan") === true;
++		executionMode = false;
++		todoItems = [];
++		toolsBeforePlanMode = undefined;
++		const entries = ctx.sessionManager.getBranch();
+ 
+ 		// Restore persisted state
+ 		const planModeEntry = entries
+@@ -396,9 +422,9 @@
+ 			markCompletedSteps(allText, todoItems);
+ 		}
+ 
+-		if (planModeEnabled) {
+-			enablePlanModeTools();
+-		}
++		if (planModeEnabled && !suspended) enablePlanModeTools();
+ 		updateStatus(ctx);
+-	});
++	}
++	pi.on("session_start", (event, ctx) => restorePlan(ctx, event.reason === "startup"));
++	pi.on("session_tree", (_, ctx) => restorePlan(ctx, false));
+ }

@@ -3,3 +3,4 @@
 alias my_ip="ip address | grep -o \"inet 192.168.*/\" | awk '{ print \$2 }' | tr / ' ' | xargs"
 alias vim="$VIM"
 alias python="python3"
+alias zl="zipline"
