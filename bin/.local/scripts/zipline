@@ -44,7 +44,7 @@ main() {
         help|-h|--help) usage; return ;;
         -*) die "unknown option: $cmd" ;;
     esac
-    load_config
+    if [[ -z $cmd ]]; then load_config picker; else load_config; fi
     require_command jq
     if [[ "$cmd" == context && ${2:-} == list ]]; then
         list_contexts

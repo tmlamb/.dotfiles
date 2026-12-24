@@ -49,7 +49,9 @@ return {
       -- })
 
       require("fidget").setup({})
-      require("mason").setup()
+      require("mason").setup(vim.env.XDG_CONFIG_HOME == '/opt/workspace' and {
+        install_root_dir = '/opt/workspace/mason',
+      } or {})
 
       -- Prompt mason to install servers that aren't already present.
       -- mason-lspconfig is no longer used; this list is just for reference.

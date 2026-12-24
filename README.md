@@ -1,14 +1,31 @@
 # .dotfiles
 
+## Arch bootstrap
+
+**Ansible is the primary workstation installer.** From `~/ansible`, preview with `ansible-playbook local.yml --tags dotfiles --check -K`. It reads the effective Arch package list from `./install --list-packages` and calls `./stowdirs --apply` on a real run. The [recovery guide](docs/sandbox-recovery.md#reinstall-order-on-arch) explains the division of responsibilities.
+
+For standalone recovery without Ansible, run as your own user from a trusted `~/.dotfiles` clone:
+
+```sh
+./install --packages   # check the Arch manifest against local packages
+./install              # preview sandbox and development links
+```
+
+Both commands are previews. Append `--apply` to the step you want to perform. `./stowdirs` previews the larger desktop and Git selection. Review the [reinstall order](docs/sandbox-recovery.md#reinstall-order-on-arch) for managed runtimes, optional profiles and broker activation. Neither command unstows existing packages or adopts conflicting files.
+
 ## Sandbox
 
-Try `ZIPLINE_SANDBOX=true zipline` with a **new** tmux session. The agent pane and manual `pi` commands in configured Zsh shells run in Bubblewrap; editor and shell stay on the host. The agent gets the selected worktree or matching context, read-only Git metadata and the local model broker, without general network access by default. For manual use, run `sandbox bash` (offline) or `sandbox --broker pi`. Install `bin` and `pi-broker` and start the user socket as described in the guide. See [setup and security limits](docs/sandbox.md) before use.
+Run `zipline` and choose a directory, worktree or context for a **new** session. The initial picker starts in **Restricted** mode. Press **Tab** to cycle through **Networked** (sandbox with host networking), **Host** (unsandboxed) and back to **Restricted**. On an ordinary directory, **Ctrl-O** chooses file and agent permissions. **Enter** uses [safe defaults](docs/sandbox.md#ordinary-directory-checks), including read-only access without an agent for host configuration. In sandbox modes, Neovim, Zsh and optional Pi run in Bubblewrap against the same live files. Only the agent pane gets the inference broker. For direct commands outside the picker, `ZIPLINE_SANDBOX=agent` (or `true`) keeps the editor and shell on the host. Both modes default to no general network access. Install `bin`, `tmux` and `pi-broker`, reload tmux and start the user socket. Run `sandbox doctor` for a read-only [host preflight](docs/sandbox.md#host-preflight), or `sandbox doctor --project .` to also check the project's npm or pnpm pin. See [setup, offline installs and security limits](docs/sandbox.md) before use.
+
+Update managed Pi from an idle host terminal with `pi-update`. If you already used `pi update`, run `pi-update --sync` instead. This [synchronizes the broker and extension SDK](docs/sandbox.md#updating-pi); review and commit the dependency changes yourself.
 
 ## Zipline
 
 `zipline` (`zl` in Zsh) opens directories, Git worktrees and multi-repository contexts in tmux. Run `zl help` for commands. Install the `bin` Stow package to get the launcher and its Bash libraries together. Requires Bash 4+, Git, jq, fzf and tmux with `base-index 1`. GitHub CLI is only needed to populate the GitHub repository picker.
 
-For Pi alerts, run `stow --no-folding pi` from this repo and `/reload` in existing host Pi sessions. For sandboxed Pi, restart the Zipline agent pane to connect its notification pipe. With tmux `focus-events on`, **●** marks a session with an unseen Pi response or interactive prompt. Focus the Pi pane to clear it. Unread sessions appear closest to the prompt when Zipline opens; dots update live without reordering the list.
+In an agent-enabled sandboxed Zipline session, **prefix then Ctrl-P** opens a new sandboxed Pi window with the same directory, worktree or context. Use `/resume` in Pi to choose a saved conversation. `prefix p` always selects the previous window.
+
+For Pi alerts, run `stow --no-folding pi` from this repo and `/reload` in existing host Pi sessions. For sandboxed Pi, restart the Zipline agent pane to connect its notification pipe. With tmux `focus-events on`, **○** means Pi is working and **●** marks an unseen response or interactive prompt. Focusing the Pi pane clears only the filled dot. Idle sessions have no icon. Unread sessions appear closest to the prompt when Zipline opens; dots update live without reordering the list.
 
 For editor support and type checking, run these commands from the repo root. This development setup is optional and works before or after installing Pi:
 
@@ -19,6 +36,7 @@ npm run typecheck
 ```
 
 - **Ctrl-F** or `zl`: pick a workspace. Matching tmux sessions appear first, followed by matching directories. **Ctrl-X** closes the highlighted session. Closing the current session returns you to the previous one; closing another keeps the current search. **Ctrl-N** clones a repository; **Ctrl-G** creates a context. When creating a context or adding repositories to one, use **Tab** to select multiple repositories and **Enter** to confirm. **Ctrl-N** clones a repository and returns to the refreshed list with prior selections intact.
+- **prefix P** and **prefix A** open the `probable-pitcher` and `activity-log-tracker` worktree pickers in temporary tmux windows. They request Restricted mode by default. Use the main picker to choose another mode.
 - `zl ./path`: open a directory directly. A bare project root opens its worktree picker.
 - `zl clone`: select a cached repository, refresh with **Ctrl-R**, or enter a URL with **Ctrl-N**.
 - `zl worktree`: select a worktree. **Ctrl-N** adds a worktree; **Ctrl-N** again creates a branch.
@@ -38,7 +56,8 @@ Optional settings in `~/.config/zipline/config` (sourced as Bash):
 ZIPLINE_WORKSPACES="$HOME/workspaces"
 ZIPLINE_EDITOR=vim
 ZIPLINE_AGENT=pi
-ZIPLINE_SANDBOX=false           # set true for new sandboxed agent panes
+ZIPLINE_SANDBOX=false           # direct commands only; picker always starts Restricted
+# ZIPLINE_SANDBOX_FORWARD=3000   # optional: workspace shell to host loopback
 ZIPLINE_SANDBOX_NETWORK=none    # host explicitly shares unrestricted networking
 ZIPLINE_ROOTS=("$HOME" "$HOME/personal" "$HOME/work" "$ZIPLINE_WORKSPACES" "$ZIPLINE_WORKSPACES/learn" "$HOME/.dotfiles")
 ```

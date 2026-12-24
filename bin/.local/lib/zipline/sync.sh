@@ -1,5 +1,5 @@
 fetch_origin() {
-    git -C "$1" fetch --prune origin >&2
+    zipline_git -C "$1" fetch --prune origin >&2
 }
 
 worktree_in_use() {
@@ -13,7 +13,7 @@ worktree_in_use() {
 
 git_operation_clear() {
     local git_dir marker
-    git_dir=$(git -C "$1" rev-parse --absolute-git-dir) || return 1
+    git_dir=$(zipline_git -C "$1" rev-parse --absolute-git-dir) || return 1
     for marker in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD REBASE_HEAD BISECT_START rebase-merge rebase-apply sequencer; do
         [[ -e "$git_dir/$marker" ]] && return 1
     done
@@ -26,32 +26,32 @@ fast_forward_worktree() {
         printf 'Fetch only: %s is in use by tmux.\n' "$dir" >&2
         return 0
     fi
-    git -C "$dir" symbolic-ref -q HEAD >/dev/null || return 0
+    zipline_git -C "$dir" symbolic-ref -q HEAD >/dev/null || return 0
     if [[ -z "$upstream" ]]; then
-        upstream=$(git -C "$dir" rev-parse --symbolic-full-name '@{upstream}' 2>/dev/null) || return 0
+        upstream=$(zipline_git -C "$dir" rev-parse --symbolic-full-name '@{upstream}' 2>/dev/null) || return 0
     fi
     [[ "$upstream" == refs/remotes/origin/* ]] || return 0
-    git -C "$dir" show-ref --verify --quiet "$upstream" || return 0
-    git -C "$dir" merge-base --is-ancestor "$upstream" HEAD && return 0
+    zipline_git -C "$dir" show-ref --verify --quiet "$upstream" || return 0
+    zipline_git -C "$dir" merge-base --is-ancestor "$upstream" HEAD && return 0
 
     git_operation_clear "$dir" || return 0
-    status=$(git -C "$dir" status --porcelain --untracked-files=normal --ignore-submodules=none) || return 0
+    status=$(zipline_git -C "$dir" status --porcelain --untracked-files=normal --ignore-submodules=none) || return 0
     if [[ -n "$status" ]]; then
         printf 'Fetch only: %s has local changes.\n' "$dir" >&2
         return 0
     fi
 
-    if ! git -C "$dir" merge-base --is-ancestor HEAD "$upstream"; then
+    if ! zipline_git -C "$dir" merge-base --is-ancestor HEAD "$upstream"; then
         printf 'Warning: %s diverged from %s; keeping local commits.\n' "$dir" "$upstream" >&2
         return 0
     fi
-    git -C "$dir" merge --ff-only --no-autostash --no-overwrite-ignore "$upstream" >&2 \
+    zipline_git -C "$dir" merge --ff-only --no-autostash --no-overwrite-ignore "$upstream" >&2 \
         || printf 'Warning: could not fast-forward %s to %s; keeping local commits.\n' "$dir" "$upstream" >&2
 }
 
 sync_worktree() {
     local dir branch=${2:-}
-    dir=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null) || return 0
+    dir=$(zipline_git -C "$1" rev-parse --show-toplevel 2>/dev/null) || return 0
     # Never update a parent repository for a stale context entry or an arbitrary subdirectory.
     [[ "$dir" -ef "$1" ]] || return 0
     if fetch_origin "$dir"; then
@@ -90,7 +90,7 @@ sync_current() {
     local dir
     if dir=$(find_context_root "$(pwd -P)"); then
         sync_context "$dir"
-    elif dir=$(git rev-parse --show-toplevel 2>/dev/null); then
+    elif dir=$(zipline_git rev-parse --show-toplevel 2>/dev/null); then
         sync_worktree "$dir"
     else
         die 'run zipline sync inside a worktree or context'

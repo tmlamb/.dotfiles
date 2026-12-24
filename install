@@ -1,9 +1,128 @@
-#!/usr/bin/env zsh
-pushd $DOTFILES
-for folder in $(echo $STOW_FOLDERS | sed "s/,/ /g")
-do
-    echo "stow $folder"
-    stow -D $folder
-    stow --no-folding $folder
+#!/usr/bin/bash -p
+# Run as the target user. Package installation and service activation are opt-in.
+set -euo pipefail
+export PATH=/usr/bin LC_ALL=C
+unset CDPATH
+repo=$(dirname "$(realpath -- "$0")")
+
+usage() {
+    printf '%s\n' \
+        'Usage: ./install [--apply] [--enable-broker]' \
+        '       ./install --packages [--apply]' \
+        '       ./install --list-packages  (effective Arch package names for Ansible)' \
+        'Default: preview only. --apply creates missing links without unstowing.' \
+        'Defaults: bin,pi-broker,pi,tmux,nvim,zsh,personal. Override with STOW_FOLDERS.' \
+        '--packages checks the Arch manifest instead of linking files.' \
+        '--enable-broker also reloads user units and enables the socket after linking.'
+}
+
+die() { printf 'install: %s\n' "$*" >&2; exit 1; }
+
+apply=false
+packages=false
+list=false
+broker=false
+for arg in "$@"; do
+    case $arg in
+        --apply) apply=true ;;
+        --packages) packages=true ;;
+        --list-packages) list=true ;;
+        --enable-broker) broker=true ;;
+        -h|--help) usage; exit 0 ;;
+        *) usage >&2; exit 2 ;;
+    esac
 done
-popd
+(( EUID != 0 )) || die 'run as the target user, not root'
+
+arch_packages() {
+    local name missing rc
+    local -a required=()
+    while IFS= read -r name || [[ -n $name ]]; do
+        [[ -z $name || $name == '#'* ]] && continue
+        [[ $name =~ ^[a-z0-9][a-z0-9@._+-]*$ ]] || die 'invalid package in arch/sandbox.packages'
+        # A paired local Neovim build takes precedence in the workspace launcher.
+        if [[ $name == neovim && -x /usr/local/bin/nvim && -d /usr/local/share/nvim/runtime ]]; then
+            if [[ $list == false ]]; then printf 'Using existing /usr/local Neovim and runtime.\n'; fi
+            continue
+        fi
+        required+=("$name")
+    done <"$repo/arch/sandbox.packages"
+    ((${#required[@]})) || die 'empty Arch manifest'
+    if [[ $list == true ]]; then
+        printf '%s\n' "${required[@]}"
+        return
+    fi
+    [[ -x /usr/bin/pacman ]] || die '--packages requires Arch Linux and pacman'
+    # deptest is local and understands package providers. Only 127 means missing.
+    if missing=$(pacman -T -- "${required[@]}"); then
+        printf 'All %d required Arch packages are present.\n' "${#required[@]}"
+        return
+    else
+        rc=$?
+        [[ $rc == 127 && -n $missing ]] || die 'cannot query the local pacman database'
+    fi
+    printf 'Missing Arch packages:\n%s\n' "$missing"
+    if [[ $apply == true ]]; then
+        # Never refresh databases alone, perform a system upgrade or suppress
+        # pacman's transaction prompt. Only pass the reviewed manifest to sudo.
+        sudo /usr/bin/pacman -S --needed -- "${required[@]}"
+    else
+        printf 'After a normal full system upgrade, repeat with --apply to install.\n'
+    fi
+}
+
+if [[ $list == true ]]; then
+    [[ $apply == false && $packages == false && $broker == false ]] || die '--list-packages takes no other options'
+    arch_packages
+    exit 0
+fi
+if [[ $packages == true ]]; then
+    [[ $broker == false ]] || die '--packages and --enable-broker are separate steps'
+    arch_packages
+    exit 0
+fi
+
+[[ -x /usr/bin/stow ]] || die 'install GNU Stow first (see ./install --packages)'
+[[ ${HOME:-} == /* && -d $HOME && -O $HOME && $HOME != / ]] || die 'expected an absolute, user-owned HOME'
+home=$(realpath -e -- "$HOME")
+selection=${STOW_FOLDERS:-bin,pi-broker,pi,tmux,nvim,zsh,personal}
+[[ $selection =~ ^[a-z0-9-]+(,[a-z0-9-]+)*$ ]] || die 'expected comma-separated Stow package names'
+IFS=, read -ra folders <<<"$selection"
+for folder in "${folders[@]}"; do
+    case $folder in
+        bin|pi-broker|pi|tmux|nvim|zsh|personal|sway|ghostty|git|agents) ;;
+        *) die "unknown Stow package: $folder" ;;
+    esac
+    [[ -d $repo/$folder && ! -L $repo/$folder ]] || die "missing Stow package: $folder"
+done
+if [[ $broker == true ]]; then
+    [[ ,$selection, == *,pi-broker,* && ,$selection, == *,bin,* ]] || die '--enable-broker requires bin and pi-broker'
+    [[ $home == "$(getent passwd "$EUID" | cut -d: -f6)" ]] || die 'cannot enable a user service for an alternate HOME'
+fi
+
+# Ignore ambient .stowrc (including --adopt and --override), while retaining
+# package-specific .stow-local-ignore files. Plan the entire set in one pass.
+empty=$(mktemp -d /tmp/dotfiles-stow.XXXXXXXX)
+trap 'rm -d -- "$empty"' EXIT
+cd "$empty"
+stow_cmd=(env -i PATH=/usr/bin LC_ALL=C HOME="$empty" /usr/bin/stow --dir="$repo" --target="$home" --no-folding
+          '--ignore=(^|/)\.(env(\..*)?|npmrc|netrc|ssh|gnupg)' '--ignore=(^|/)\.local/state/sandbox')
+printf 'Checking Stow packages: %s\n' "$selection"
+"${stow_cmd[@]}" --simulate --verbose "${folders[@]}" || die 'resolve conflicts manually; no links were changed'
+if [[ $apply == false ]]; then
+    if [[ $broker == true ]]; then printf 'Would enable and start pi-broker.socket.\n'; fi
+    printf 'Preview only. Repeat with --apply to create links.\n'
+    exit 0
+fi
+"${stow_cmd[@]}" "${folders[@]}"
+if [[ $broker == true ]]; then
+    for unit in pi-broker.socket pi-broker.service; do
+        [[ $home/.config/systemd/user/$unit -ef $repo/pi-broker/.config/systemd/user/$unit ]] || die "unexpected $unit target"
+    done
+    systemctl --user daemon-reload
+    systemctl --user enable --now pi-broker.socket
+fi
+printf 'Links installed.\n'
+if [[ ,$selection, == *,bin,* ]]; then
+    printf 'Run ~/.local/scripts/sandbox doctor to check host prerequisites.\n'
+fi

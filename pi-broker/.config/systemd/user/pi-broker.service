@@ -4,9 +4,36 @@ Requires=pi-broker.socket
 After=pi-broker.socket
 
 [Service]
-ExecStart=%h/.local/bin/node %h/.local/lib/pi-broker/main.mjs
+# Keep socket activation, not the user manager's credentials or Node options.
+ExecStart=/usr/bin/env -i HOME=%h PATH=/usr/bin PI_CODING_AGENT_DIR=%h/.pi/agent LISTEN_PID=${LISTEN_PID} LISTEN_FDS=${LISTEN_FDS} %h/.local/bin/node %h/.local/lib/pi-broker/main.mjs
 WorkingDirectory=/
-Environment=PI_CODING_AGENT_DIR=%h/.pi/agent
+
+# Pi locks auth.json by creating a sibling directory. Keep that shared with
+# host Pi, but not the rest of home, desktop sockets or writable SDK code.
+ProtectHome=tmpfs
+ProtectSystem=strict
+BindPaths=%h/.pi/agent
+BindReadOnlyPaths=%h/.pi/agent/install %h/.local/bin/node
+BindReadOnlyPaths=%h/.local/lib/pi-broker/main.mjs %h/.local/lib/pi-broker/broker.mjs %h/.local/lib/pi-broker/server.mjs
+InaccessiblePaths=-%h/.pi/agent/sessions -%h/.pi/agent/extensions -%h/.pi/agent/npm -%h/.pi/agent/skills
+PrivatePIDs=yes
+PrivateIPC=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+CapabilityBoundingSet=
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+# The listening Unix socket is inherited, never opened by Node. Keep DNS,
+# network interface lookup and outbound HTTPS; don't block V8's JIT.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK
 UMask=0077
 NoNewPrivileges=yes
 PrivateTmp=yes

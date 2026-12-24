@@ -22,6 +22,7 @@ list_contexts() {
     local file dir
     for file in "$WORKSPACES"/{*,.[!.]*,..?*}/.zipline.json; do
         dir=${file%/*}
+        [[ $dir != *[[:cntrl:]]* ]] || continue
         is_context_dir "$dir" || continue
         printf '%s\n' "$dir"
     done
@@ -45,7 +46,7 @@ matching_context_for_worktree() {
 
 current_contexts() {
     local root
-    if ! find_context_root "$(pwd -P)" && root=$(git rev-parse --show-toplevel 2>/dev/null); then
+    if ! find_context_root "$(pwd -P)" && root=$(zipline_git rev-parse --show-toplevel 2>/dev/null); then
         contexts_for_worktree "$root"
     fi
 }
@@ -96,7 +97,7 @@ worktree_keep_reason() {
     local dir="$1" root="$2" path="$3" branch="$4" other common status refs head
     if [[ ! -d "$path" || -L "$path" || ! -f "$path/.git" || -L "$root" || ! -d "$root/.bare" ||
           ! "${root%/*}" -ef "$WORKSPACES" || ! "${path%/*}" -ef "$root" ]] ||
-        ! common=$(git -C "$path" rev-parse --path-format=absolute --git-common-dir) ||
+        ! common=$(zipline_git -C "$path" rev-parse --path-format=absolute --git-common-dir) ||
         [[ ! "$common" -ef "$root/.bare" || "$(branch_for_worktree "$path")" != "$branch" ]]; then
         echo 'missing or mismatched context worktree'; return
     fi
@@ -105,21 +106,21 @@ worktree_keep_reason() {
         echo "also used by $other"; return
     done < <(contexts_for_worktree "$path")
 
-    head=$(git -C "$path" rev-parse --verify HEAD) || return 1
+    head=$(zipline_git -C "$path" rev-parse --verify HEAD) || return 1
 
     # A new context branch may lack an upstream but still point at a pushed commit.
     # Refresh origin first so stale remote-tracking refs cannot authorize deletion.
-    if ! GIT_TERMINAL_PROMPT=0 git -C "$path" fetch --quiet --prune --no-tags --no-recurse-submodules \
+    if ! GIT_TERMINAL_PROMPT=0 zipline_git -C "$path" fetch --quiet --prune --no-tags --no-recurse-submodules \
         origin '+refs/heads/*:refs/remotes/origin/*'; then
         echo 'cannot verify commits on origin'; return
     fi
-    refs=$(git -C "$path" for-each-ref --contains="$head" --format='%(refname)' refs/remotes/origin/) || return 1
+    refs=$(zipline_git -C "$path" for-each-ref --contains="$head" --format='%(refname)' refs/remotes/origin/) || return 1
     if [[ -z "$refs" ]]; then echo 'unpushed commits'; return; fi
-    if [[ "$(git -C "$path" rev-parse --verify HEAD)" != "$head" || "$(branch_for_worktree "$path")" != "$branch" ]]; then
+    if [[ "$(zipline_git -C "$path" rev-parse --verify HEAD)" != "$head" || "$(branch_for_worktree "$path")" != "$branch" ]]; then
         echo 'checkout changed during verification'; return
     fi
     if ! git_operation_clear "$path"; then echo 'Git operation in progress or unknown'; return; fi
-    status=$(git -C "$path" status --porcelain --untracked-files=normal --ignored --ignore-submodules=none) || return 1
+    status=$(zipline_git -C "$path" status --porcelain --untracked-files=normal --ignored --ignore-submodules=none) || return 1
     if [[ -n "$status" ]]; then echo 'uncommitted, untracked or ignored files'; fi
 }
 
@@ -174,7 +175,7 @@ delete_context_files() (
     while IFS=$'\t' read -r root path; do
         reason=$(worktree_keep_reason "$dir" "$root" "$path" "$branch") || reason='Git safety check failed'
         if [[ -z "$reason" ]]; then
-            git -C "$root/.bare" worktree remove -- "$path" && continue
+            zipline_git -C "$root/.bare" worktree remove -- "$path" && continue
             reason='Git refused removal'
         fi
         printf 'Warning: keeping %s: %s.\n' "$path" "$reason" >&2
@@ -281,7 +282,7 @@ create_context_flow() {
     selected=$(pick_context_repos) || return 0
     [[ -n "$selected" ]] || return 0
     branch=$(prompt_with_default 'branch for all repositories' "$name") || return 0
-    git check-ref-format --branch "$branch" >/dev/null || die "invalid branch: $branch"
+    zipline_git check-ref-format --branch "$branch" >/dev/null || die "invalid branch: $branch"
     metadata=$(jq -n --arg name "$name" --arg branch "$branch" \
         '{version: 1, type: "context", name: $name, branch: $branch, repos: []}') || die 'cannot initialize context'
 
@@ -298,7 +299,7 @@ add_repo_flow() {
     [[ -n "$selected" ]] || return 0
     metadata=$(<"$dir/.zipline.json")
     branch=$(jq -er '.branch' <<<"$metadata") || die 'missing context branch'
-    git check-ref-format --branch "$branch" >/dev/null || die "invalid branch: $branch"
+    zipline_git check-ref-format --branch "$branch" >/dev/null || die "invalid branch: $branch"
     previous_count=$(jq '.repos | length' <<<"$metadata") || die 'invalid context metadata'
     metadata=$(with_context_repos "$metadata" "$branch" "$selected") || return 1
     save_context "$dir" "$metadata"

@@ -7,8 +7,13 @@
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
-    "@earendil-works/pi-coding-agent": "1.10.0",
+    "@earendil-works/pi-coding-agent": "1.11.0",
     "@types/node": "^24.0.0",
     "typescript": "^5.9.3"
+  },
+  "overrides": {
+    "@earendil-works/pi-coding-agent@1.11.0": {
+      "semver": "7.8.6"
+    }
   }
 }

@@ -6,27 +6,56 @@ source "$lib/core.sh"
 source "$lib/context.sh"
 
 main() {
-    local mode=$1 scope fields network agent
+    local mode=$1 scope fields network agent kind policy=null
     shift
+    if [[ $mode == --pi-window ]]; then
+        # Read the pinned scope from the newly created pane's session. Never
+        # interpolate repository names into tmux commands or shell source.
+        scope=$(tmux display-message -pt "${TMUX_PANE:?}" '#{@zipline-sandbox}') || die 'cannot read sandbox scope'
+        [[ -n $scope ]] || die 'missing sandbox scope'
+        if jq -e '.policy.agent == "off"' <<<"$scope" >/dev/null; then
+            tmux display-message -t "$TMUX_PANE" 'Zipline: agent disabled for this directory session'
+            exit 1
+        fi
+        tmux set-option -pt "$TMUX_PANE" @zipline-pi 1 || die 'cannot mark Pi pane'
+        mode=--agent
+        set -- "$scope" pi
+    fi
     if [[ $mode == --describe ]]; then
-        workspaces=$1 selected=$2 context=$3 network=$4
+        workspaces=$1 selected=$2 context=$3 network=$4 kind=${5:-repository}
+        if [[ $kind == directory ]]; then policy=${6:?missing directory policy}; fi
     else
         scope=$1
         shift
         # Never interpret session metadata as shell code or arbitrary launcher flags.
         fields=$(jq -ers '
             if length != 1 then error("expected one scope") else .[0] end
-            | [.workspaces, .selected, .context, .network]
+            | [.workspaces, .selected, .context, .network, (.kind // "repository")]
             | if all(.[]; type == "string" and all(explode[]; . >= 32 and . != 127))
               then .[] else error("invalid scope fields") end
         ' <<<"$scope") || die 'invalid sandbox session metadata'
-        { IFS= read -r workspaces; IFS= read -r selected; IFS= read -r context; IFS= read -r network; } <<<"$fields"
+        { IFS= read -r workspaces; IFS= read -r selected; IFS= read -r context; IFS= read -r network; IFS= read -r kind; } <<<"$fields"
     fi
     [[ $network == none || $network == host ]] || die 'invalid sandbox network mode'
     args=(--network "$network")
     trees=()
 
-    if [[ -n $context ]]; then
+    [[ $kind == repository || $kind == directory ]] || die 'invalid sandbox scope kind'
+    if [[ $kind == directory ]]; then
+        [[ -z $context && $selected == "$HOME/"* ]] || die 'invalid directory scope'
+        require_workspace_path "$selected"
+        if [[ $mode != --describe ]]; then
+            policy=$(jq -ce '.policy' <<<"$scope") || die 'recreate directory session to apply permissions'
+        fi
+        local access permission
+        access=$(jq -er '.access | select(. == "read-only" or . == "read-write")' <<<"$policy") || die 'invalid directory access'
+        permission=$(jq -er '.agent | select(. == "on" or . == "off")' <<<"$policy") || die 'invalid agent policy'
+        if [[ $permission == off && ( $mode == --manual || $mode == --agent ) ]]; then
+            die 'agent disabled for this directory session'
+        fi
+        args+=(--directory "$selected" --access "$access" --agent "$permission")
+        if jq -e '.approval == true' <<<"$policy" >/dev/null; then args+=(--approve-sensitive); fi
+    elif [[ -n $context ]]; then
         grant_context
     else
         grant_worktree "${selected%/*}" "$selected"
@@ -35,10 +64,12 @@ main() {
     # a respawn, and use the very same validated paths for the actual mounts.
     local current
     current=$(jq -cn --arg workspaces "$workspaces" --arg selected "$selected" \
-        --arg context "$context" --arg network "$network" --args \
-        '{ $workspaces, $selected, $context, $network, worktrees: ($ARGS.positional | sort) }' "${trees[@]}")
+        --arg context "$context" --arg network "$network" --arg kind "$kind" --argjson policy "$policy" --args \
+        '{ $workspaces, $selected, $context, $network, worktrees: ($ARGS.positional | sort) }
+         | if $kind == "directory" then .kind = $kind | .policy = $policy else . end' "${trees[@]}")
     if [[ $mode == --describe ]]; then printf '%s\n' "$current"; return; fi
     [[ $current == "$scope" ]] || die 'sandbox scope changed; recreate the Zipline session'
+    unset ZIPLINE_EDITOR_SHELL
     case $mode in
         --manual)
             agent=pi
@@ -53,11 +84,33 @@ main() {
                 if [[ $include == true ]]; then set -- --append-system-prompt "$context/AGENTS.md" "$@"; fi
             fi ;;
         --agent) agent=$1; shift ;;
+        --shell|--editor-shell|--editor)
+            args+=(--workspace --keep-cwd)
+            if [[ $mode != --editor ]]; then
+                agent=zsh
+                if [[ $mode == --editor-shell ]]; then export ZIPLINE_EDITOR_SHELL=1; fi
+                if [[ -n ${1:-} ]]; then args+=(--forward "$1"); fi
+                set --
+            else
+                agent=$1
+                [[ $agent == nvim || $agent == vim ]] || die 'invalid workspace editor'
+                set -- .
+            fi ;;
         *) die 'invalid sandbox launch mode' ;;
     esac
     if [[ $agent == pi ]]; then
         args+=(--broker)
         export ZIPLINE_UNREAD=1
+    fi
+    export ZIPLINE_MANAGED=1
+    if [[ $mode == --editor ]]; then
+        # Keep the launch directory, not Neovim's last :cd. On a clean exit
+        # revalidate membership and renew the editor pane's write-only bridge.
+        # Give bwrap its own foreground process group so tmux still sees it.
+        set -m
+        "$lib/../../scripts/sandbox" "${args[@]}" -- "$agent" "$@" || exit $?
+        set +m
+        exec /usr/bin/bash -p "$lib/sandbox-agent.sh" --editor-shell "$scope"
     fi
     exec "$lib/../../scripts/sandbox" "${args[@]}" -- "$agent" "$@"
 }
@@ -66,9 +119,13 @@ main() {
 # repo_root/worktree pair into an unrelated filesystem grant.
 require_direct_child() {
     local path=$1 parent=$2
-    [[ ${path%/*} == "$parent" && $path != *[[:cntrl:]]* ]] ||
-        die "not a direct child of $parent: $path"
-    [[ -d $path && -O $path && $(realpath -e -- "$path") == "$path" ]] ||
+    [[ ${path%/*} == "$parent" ]] || die "not a direct child of $parent: $path"
+    require_workspace_path "$path"
+}
+
+require_workspace_path() {
+    local path=$1
+    [[ $path != *[[:cntrl:]]* && -d $path && -O $path && $(realpath -e -- "$path") == "$path" ]] ||
         die "unsafe workspace path: $path"
 }
 

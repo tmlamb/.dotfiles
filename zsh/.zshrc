@@ -5,7 +5,13 @@ if [[ -r "${XDG_CACHE_HOME:-$HOME/.cache}/p10k-instant-prompt-${(%):-%n}.zsh" ]]
   source "${XDG_CACHE_HOME:-$HOME/.cache}/p10k-instant-prompt-${(%):-%n}.zsh"
 fi
 
-export ZSH="$HOME/.oh-my-zsh"
+if [[ $ZDOTDIR == /opt/workspace ]]; then
+  export ZSH=/opt/workspace/omz
+  ZSH_CACHE_DIR=$XDG_CACHE_HOME/oh-my-zsh
+  zstyle ':omz:update' mode disabled
+else
+  export ZSH="$HOME/.oh-my-zsh"
+fi
 
 ZSH_THEME="powerlevel10k/powerlevel10k"
 
@@ -63,11 +69,23 @@ zstyle ':omz:update' mode reminder  # just remind me to update when it's time
 # Custom plugins may be added to $ZSH_CUSTOM/plugins/
 # Example format: plugins=(rails git textmate ruby lighthouse)
 # Add wisely, as too many plugins slow down shell startup.
-plugins=(git zsh-autosuggestions)
+plugins=(git)
+if [[ -d $ZSH/plugins/zsh-autosuggestions || -d $ZSH/custom/plugins/zsh-autosuggestions ]]; then
+  plugins+=(zsh-autosuggestions)
+fi
 
-source $ZSH/oh-my-zsh.sh
+# A fresh installation can use plain Zsh before the optional profile is restored.
+if [[ -r $ZSH/oh-my-zsh.sh ]]; then
+  [[ -d $ZSH/custom/themes/powerlevel10k ]] || ZSH_THEME=''
+  source "$ZSH/oh-my-zsh.sh"
+fi
 
 # User configuration
+
+# Host and agent-only Zipline shells. Workspace shells set this at launch.
+if [[ ${ZIPLINE_SESSION:-} == 1 && -n ${TMUX_PANE:-} ]]; then
+  setopt IGNORE_EOF
+fi
 
 # export MANPATH="/usr/local/man:$MANPATH"
 
@@ -92,7 +110,14 @@ source $ZSH/oh-my-zsh.sh
 # Example aliases
 # alias zshconfig="mate ~/.zshrc"
 # alias ohmyzsh="mate ~/.oh-my-zsh"
-source ~/.zsh_profile
+if [[ $ZDOTDIR == /opt/workspace ]]; then
+  VIM=nvim
+  export GIT_EDITOR=nvim GOPATH=$HOME/go
+  [[ ! -f /opt/workspace/alias ]] || source /opt/workspace/alias
+  unalias zl 2>/dev/null
+else
+  source ~/.zsh_profile
+fi
 
 # Allow easy execution of arithmatic functions from the command line, i.e. $ py "sqrt(128)"
 function py {
@@ -104,10 +129,23 @@ export USE_GKE_GCLOUD_AUTH_PLUGIN=True
 source <(fzf --zsh)
 
 # To customize prompt, run `p10k configure` or edit ~/.p10k.zsh.
-[[ ! -f ~/.p10k.zsh ]] || source ~/.p10k.zsh
+if [[ $ZDOTDIR == /opt/workspace ]]; then
+  source /opt/workspace/p10k.zsh
+  return 0
+fi
+if (( $+functions[p10k] )) && [[ -f ~/.p10k.zsh ]]; then
+  source ~/.p10k.zsh
+fi
+if (( $+functions[p10k] )) && { [[ -z $TMUX_PANE ]] || ! /usr/bin/python3 -ISB "$HOME/.local/lib/zipline/status.py" 2>/dev/null; }; then
+  function prompt_zipline_host() {
+    p10k segment -f red -t '🔴 Host'
+  }
+  POWERLEVEL9K_LEFT_PROMPT_ELEMENTS=(zipline_host ${POWERLEVEL9K_LEFT_PROMPT_ELEMENTS:#zipline_host})
+  p10k reload
+fi
 
 # The next line updates PATH for the Google Cloud SDK.
-if [ -f '/home/tom/personal/google-cloud-sdk/path.zsh.inc' ]; then . '/home/tom/personal/google-cloud-sdk/path.zsh.inc'; fi
+if [[ -f $HOME/personal/google-cloud-sdk/path.zsh.inc ]]; then source "$HOME/personal/google-cloud-sdk/path.zsh.inc"; fi
 
 # The next line enables shell command completion for gcloud.
-if [ -f '/home/tom/personal/google-cloud-sdk/completion.zsh.inc' ]; then . '/home/tom/personal/google-cloud-sdk/completion.zsh.inc'; fi
+if [[ -f $HOME/personal/google-cloud-sdk/completion.zsh.inc ]]; then source "$HOME/personal/google-cloud-sdk/completion.zsh.inc"; fi

@@ -29,16 +29,16 @@ prepare_worktree() {
     local root="$1" branch="$2" path="$3" fetched="$4" base
     if [[ -e "$path" || -L "$path" ]]; then
         [[ "$(branch_for_worktree "$path")" == "$branch" && -f "$path/.git" ]] \
-            && [[ "$(git -C "$path" rev-parse --path-format=absolute --git-common-dir)" -ef "$root/.bare" ]] \
+            && [[ "$(zipline_git -C "$path" rev-parse --path-format=absolute --git-common-dir)" -ef "$root/.bare" ]] \
             || die "cannot use $path: not a worktree of $root on $branch"
-    elif git -C "$root" show-ref --verify --quiet "refs/heads/$branch"; then
-        git -C "$root" worktree add "$path" "$branch" >&2 || die "cannot check out $branch"
-    elif git -C "$root" show-ref --verify --quiet "refs/remotes/origin/$branch"; then
-        git -C "$root" worktree add --track -b "$branch" "$path" "origin/$branch" >&2 || die "cannot track origin/$branch"
+    elif zipline_git -C "$root" show-ref --verify --quiet "refs/heads/$branch"; then
+        zipline_git -C "$root" worktree add -- "$path" "$branch" >&2 || die "cannot check out $branch"
+    elif zipline_git -C "$root" show-ref --verify --quiet "refs/remotes/origin/$branch"; then
+        zipline_git -C "$root" worktree add --track -b "$branch" -- "$path" "origin/$branch" >&2 || die "cannot track origin/$branch"
     else
         base=$(get_default_branch "$root") || die 'cannot determine default branch'
         base=$(new_branch_base "$root" "$base") || die 'cannot resolve default branch'
-        git -C "$root" worktree add --no-track -b "$branch" "$path" "$base" >&2 || die "cannot create $branch"
+        zipline_git -C "$root" worktree add --no-track -b "$branch" -- "$path" "$base" >&2 || die "cannot create $branch"
     fi
     if [[ "$fetched" == true ]]; then
         fast_forward_worktree "$path" "refs/remotes/origin/$branch"
@@ -72,7 +72,7 @@ choose_branch_for_repo() {
     parse_fzf_output "$output" ctrl-n
     if [[ "$fzf_key" == ctrl-n ]]; then
         branch=$(prompt_required 'new branch name') || return 0
-        git check-ref-format --branch "$branch" >/dev/null || die "invalid branch: $branch"
+        zipline_git check-ref-format --branch "$branch" >/dev/null || die "invalid branch: $branch"
     else
         branch=${fzf_value%%$'\t'*}
     fi

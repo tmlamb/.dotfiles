@@ -19,6 +19,7 @@ cleanup() {
         done
     done
     tmux kill-server 2>/dev/null || true
+    if [[ -n ${broker_pid:-} ]]; then kill "$broker_pid" 2>/dev/null || true; fi
     for state in "${states[@]}"; do rm -rf -- "$state"; done
     rm -rf -- "$fixture"
 }
@@ -39,6 +40,36 @@ for root in "$one" "$two"; do
     git -C "$root/.bare" worktree add -q -b topic "$root/topic"
     git -C "$root/.bare" worktree add -q -b sibling "$root/sibling"
 done
+# Exercise real host management against a local origin. Ordinary Git must
+# still run the canary; only Zipline should suppress it.
+(
+    managed=$WORKSPACES/managed
+    main=$(setup_bare_repo "$one/main" "$managed")
+    export HOOK_LOG=$fixture/hooks-ran
+    for event in post-checkout post-merge post-index-change reference-transaction; do
+        hook=$managed/.bare/hooks/$event
+        # shellcheck disable=SC2016
+        printf '%s\n' '#!/usr/bin/bash' 'echo "$0" >>"$HOOK_LOG"' >"$hook"
+        chmod +x "$hook"
+    done
+    git -C "$main" config hook.canary.event post-checkout
+    # shellcheck disable=SC2016
+    git -C "$main" config hook.canary.command 'echo configured >>"$HOOK_LOG"'
+    git -C "$main" hook run post-checkout
+    grep -q 'hooks/post-checkout' "$HOOK_LOG"
+    rm "$HOOK_LOG"
+    git -C "$main" config core.fsmonitor "$managed/.bare/hooks/post-checkout"
+    tree="$managed/topic with spaces"
+    [[ $(prepare_worktree "$managed" new-topic "$tree" false) == "$tree" ]]
+    [[ $(<"$tree/content") == initial ]]
+    prepare_worktree "$managed" odd-name "$managed/"$'odd\tname' false >/dev/null
+    rows=$(list_worktrees "$managed")
+    [[ $rows == *"$tree"* && $rows != *odd* ]]
+    echo updated >"$one/main/content"
+    git -C "$one/main" -c user.name=Test -c user.email=test@example.invalid commit -qam update
+    sync_worktree "$main" main
+    [[ $(<"$main/content") == updated && ! -e $HOOK_LOG ]]
+)
 remember_state() {
     local hash path
     hash=$(sha256sum)
@@ -148,7 +179,7 @@ for _ in {1..60}; do [[ ! -f $a/restarted ]] || break; sleep .1; done
 [[ -f $a/restarted ]]
 
 # Invoke the actual Zsh function with a private tmux server. A stub makes any
-# fallback to host Pi observable. --version needs a socket but never calls it.
+# fallback to host Pi observable. --version probes the local listener only.
 mkdir "$fixture/bin" "$a/sub dir"
 # The stub, not this test script, expands the environment variable and argv.
 # shellcheck disable=SC2016
@@ -170,6 +201,30 @@ for target in '' bootstrap:; do
     [[ $(manual "$target" "$a" -p "literal *; \$HOME") == $'-p\nliteral *; $HOME' ]]
 done
 rm "$fixture/host-pi"
+# Corrupt pinned policy must not be reinterpreted as a host launch.
+saved_scope=$(tmux show-options -qv -t paired @zipline-sandbox)
+tmux set-option -t paired @zipline-sandbox "$(jq -c '.network = "unknown"' <<<"$saved_scope")"
+if manual paired:1 "$a" --version >"$fixture/version" 2>"$fixture/log"; then exit 1; fi
+grep -Fq 'invalid sandbox network mode' "$fixture/log"
+[[ ! -s $fixture/version && ! -e $fixture/host-pi ]]
+tmux set-option -t paired @zipline-sandbox "$saved_scope"
+# A bound but abandoned socket must not let Pi run, even for --version.
+if manual paired:1 "$a" --version >"$fixture/version" 2>"$fixture/log"; then exit 1; fi
+grep -Fq 'socket is not accepting connections' "$fixture/log"
+[[ ! -s $fixture/version && ! -e $fixture/host-pi ]]
+rm "$fixture/pi-broker.sock"
+python3 -c '
+import socket, sys
+with socket.socket(socket.AF_UNIX) as listener:
+    listener.bind(sys.argv[1])
+    listener.listen()
+    open(sys.argv[2], "w").close()
+    while True:
+        listener.accept()[0].close()
+' "$fixture/pi-broker.sock" "$fixture/listening" &
+broker_pid=$!
+for _ in {1..60}; do [[ ! -e $fixture/listening ]] || break; sleep .05; done
+[[ -e $fixture/listening ]]
 for target in paired:1 single:3; do
     manual "$target" "$a/sub dir" --version >"$fixture/version" 2>"$fixture/log"
     grep -Fq "state ${states[1]}" "$fixture/log"

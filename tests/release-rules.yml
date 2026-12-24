@@ -1,0 +1,16 @@
+rules:
+  - id: python-shell-command
+    languages: [python]
+    message: Review host shell execution. Prefer a fixed executable and argument list.
+    severity: ERROR
+    pattern-either:
+      - pattern: os.system(...)
+      - pattern: subprocess.$CALL(..., shell=True, ...)
+  - id: node-shell-command
+    languages: [javascript, typescript]
+    message: Review host shell execution. Prefer execFile or spawn without a shell.
+    severity: ERROR
+    pattern-either:
+      - pattern: child_process.exec(...)
+      - pattern: child_process.execSync(...)
+      - pattern: 'child_process.$CALL(..., {..., shell: true, ...}, ...)'

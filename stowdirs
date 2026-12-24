@@ -1,10 +1,7 @@
-#!/usr/bin/env zsh
-if [[ -z $STOW_FOLDERS ]]; then
-    STOW_FOLDERS="bin,nvim,personal,zsh,tmux,sway,ghostty,git,pi,pi-broker"
-fi
-
-if [[ -z $DOTFILES ]]; then
-    DOTFILES=$HOME/.dotfiles
-fi
-
-STOW_FOLDERS=$STOW_FOLDERS DOTFILES=$DOTFILES $DOTFILES/install
+#!/usr/bin/bash -p
+# Full desktop selection. Like ./install, this previews unless passed --apply.
+set -euo pipefail
+export PATH=/usr/bin
+export STOW_FOLDERS=${STOW_FOLDERS:-bin,nvim,personal,zsh,tmux,sway,ghostty,git,pi,pi-broker}
+repo=${DOTFILES:-$(dirname "$(realpath -- "$0")")}
+exec "$repo/install" "$@"

@@ -26,6 +26,9 @@ run=("$launcher" --repo "$checkout")
 
 # Deliberately offer host secrets through the environment, an open file (fd 9),
 # and a checkout symlink. None should survive the sandbox boundary.
+for ns in user mnt pid ipc uts net; do
+    readlink "/proc/self/ns/$ns" >"$checkout/host-$ns"
+done
 export SANDBOX_SECRET=canary SSH_AUTH_SOCK="$fixture/private"
 "${run[@]}" bash -seu -- "$checkout" "$sibling" "$HOME" '--literal *' '' 9<"$fixture/private" <<'INSIDE'
     checkout=$1 sibling=$2 host_home=$3
@@ -41,6 +44,26 @@ export SANDBOX_SECRET=canary SSH_AUTH_SOCK="$fixture/private"
     done
     touch edited /tmp/transient "$HOME/marker" "$PI_CODING_AGENT_DIR/marker" "$XDG_CACHE_HOME/marker"
     git status --short
+    # Verify the resulting kernel state, not just the launcher's arguments.
+    grep -Eq '^NoNewPrivs:[[:space:]]+1$' /proc/self/status
+    grep -Eq '^Seccomp:[[:space:]]+2$' /proc/self/status
+    for set in CapInh CapPrm CapEff CapBnd CapAmb; do
+        grep -Eq "^$set:[[:space:]]+0+$" /proc/self/status
+    done
+    capsh --current | grep -Fx 'Current: ='
+    for ns in user mnt pid ipc uts net; do
+        inner=$(readlink "/proc/self/ns/$ns")
+        read -r outer <"host-$ns"
+        [[ -n $inner && -n $outer && $inner != "$outer" ]]
+    done
+    python3 -IS - <<'PY'
+import ctypes, errno
+lib = ctypes.CDLL(None, use_errno=True)
+# An invalid keyctl operation normally returns EOPNOTSUPP; the filter denies
+# the syscall itself, without accessing any key material.
+nr = ctypes.CDLL('libseccomp.so.2').seccomp_syscall_resolve_name(b'keyctl')
+assert nr >= 0 and lib.syscall(nr, -1, 0, 0, 0, 0) == -1 and ctypes.get_errno() == errno.EPERM
+PY
     pi --version
     node --version
     npm --version
@@ -65,15 +88,36 @@ INSIDE
 INSIDE
 
 # A Pi launch refreshes host preferences, even for existing scopes. Local
-# non-UI settings survive; no credentials or model defaults come from the host.
+# settings outside the allowlist survive; removed host defaults reset.
 settings=$state/agent/settings.json
-printf '%s\n' '{"tuiMode":"stale","theme":"stale","defaultModel":"local-only"}' > "$settings"
+printf '%s\n' '{"tuiMode":"stale","theme":"stale","defaultModel":"stale","defaultProvider":"stale","defaultThinkingLevel":"stale","localOnly":true}' > "$settings"
 "${run[@]}" pi --version
+
+# Verify offline selection without reading a real project or its dependencies.
+mapfile -t versions <"$(dirname "$0")/../arch/pnpm.versions"
+((${#versions[@]}))
+for version in "${versions[@]}"; do
+    [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+    if [[ ! -f $HOME/.cache/node/corepack/v1/pnpm/$version/.corepack ]]; then
+        printf 'SKIP  pnpm %s offline fixture (not cached)\n' "$version"
+        continue
+    fi
+    mkdir "$checkout/pnpm-$version"
+    printf '{"name":"fixture","version":"1.0.0","packageManager":"pnpm@%s"}\n' "$version" >"$checkout/pnpm-$version/package.json"
+    # shellcheck disable=SC2016
+    "${run[@]}" --workspace bash -ec '
+        cd "pnpm-$1"
+        [[ ! -w /opt/corepack/v1/pnpm/$1 && $(pnpm --version) == "$1" ]]
+        pnpm install --offline
+        case $(pnpm store path) in /home/agent/*|/var/cache/agent/*) ;; *) exit 1 ;; esac
+    ' test "$version"
+done
 profile=$HOME/.pi/agent/settings.json
 if [[ ! -f $profile ]]; then profile=/dev/null; fi
 jq -e --slurpfile host "$profile" '
     .tuiMode == $host[0].tuiMode and .theme == $host[0].theme and
-    .defaultModel == "local-only" and (has("defaultProvider") | not)
+    .defaultModel == $host[0].defaultModel and .defaultProvider == $host[0].defaultProvider and
+    .defaultThinkingLevel == $host[0].defaultThinkingLevel and .localOnly == true
 ' "$settings" >/dev/null
 if compgen -G "$HOME/.pi/agent/extensions/*" >/dev/null; then
     [[ $(readlink "$state/agent/extensions") == /opt/pi-profile/extensions ]]
@@ -88,6 +132,17 @@ mv -T "$settings.saved" "$settings"
 status=0
 "${run[@]}" bash -c 'exit 37' || status=$?
 [[ $status == 37 ]]
+
+# Verify the live cgroup, not just the systemd-run arguments.
+"${run[@]}" bash -c 'touch scoped; for i in {1..100}; do [[ ! -e stop ]] || exit 0; sleep .05; done; exit 1' &
+scope_pid=$!
+for _ in {1..80}; do [[ ! -e $checkout/scoped ]] || break; sleep .05; done
+[[ -e $checkout/scoped ]]
+limits=/sys/fs/cgroup$(cut -d: -f3 "/proc/$scope_pid/cgroup")
+read -r quota period <"$limits/cpu.max"
+[[ $quota == "$((4 * period))" && $(<"$limits/memory.max") == 8589934592 && $(<"$limits/pids.max") == 512 ]]
+touch "$checkout/stop"
+wait "$scope_pid"
 
 # The lock is held by the descendant, not its parent. It must disappear when
 # the foreground process exits, even when the child ignores terminal hangup.
@@ -124,6 +179,28 @@ expect_rejection() {
     fi
     [[ ! -e $checkout/ran && ! -e $sibling/ran ]]
 }
+# Preflight and actual pane launches must reject the same hazards. A new
+# hazard after a successful check must not be grandfathered into the grant.
+plain="$fixture/plain directory"
+mkdir -p "$plain/child"
+"$launcher" --check-directory "$plain"
+for hazard in .git .bare .zipline.json fifo hardlink; do
+    case $hazard in
+        fifo) mkfifo "$plain/child/$hazard" ;;
+        hardlink) ln "$fixture/private" "$plain/child/$hazard" ;;
+        *) touch "$plain/child/$hazard" ;;
+    esac
+    if "$launcher" --check-directory "$plain"; then exit 1; fi
+    expect_rejection --directory "$plain"
+    [[ ! -e $plain/ran ]]
+    rm "$plain/child/$hazard"
+done
+expect_rejection --directory "$HOME"
+expect_rejection --directory "$HOME/.local/state"
+expect_rejection --directory "$checkout/.git"
+expect_rejection --directory "$checkout" --repo "$sibling"
+expect_rejection --context "$sibling" --directory "$checkout"
+expect_rejection --directory "$checkout/sub/.."
 expect_rejection --repo "$HOME"
 expect_rejection --repo "$checkout" --network invalid
 expect_rejection --repo "$checkout" --unknown

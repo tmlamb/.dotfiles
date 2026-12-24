@@ -1,0 +1,105 @@
+#!/usr/bin/python3 -ISB
+"""Update managed Pi and reconcile the host broker and dotfiles extension SDK."""
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess as sp
+import sys
+import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'lib/sandbox'))
+from doctor import REPO, SDK, broker_version, managed_version, read_file
+
+HOME = Path.home()
+PI = REPO / 'pi'
+
+
+def restart_broker(release):
+    current = broker_version()
+    if current in ('inactive', release):
+        print(f'Broker: {current}; no restart needed.')
+        return
+    if current == 'unavailable':
+        raise RuntimeError('check systemctl --user status pi-broker.service')
+    # Best effort: a new turn can still start after this check. Never restart
+    # the socket; live workspaces have its inode mounted.
+    connections = sp.check_output(['/usr/bin/ss', '-xH', 'state', 'established'], text=True)
+    if f'/run/user/{os.getuid()}/pi-broker.sock' in connections.split():
+        raise RuntimeError('broker has connected clients; retry when idle')
+    sp.run(['/usr/bin/systemctl', '--user', 'try-restart', 'pi-broker.service'], check=True)
+    for _ in range(50):
+        current = broker_version()
+        if current in (release, 'inactive'):
+            print(f'Broker: {current} after try-restart.')
+            return
+        time.sleep(.2)
+    raise RuntimeError('broker did not report the expected SDK; check its service and Stow links')
+
+
+def check_clean():
+    changes = sp.check_output(['/usr/bin/git', '-c', 'core.fsmonitor=false', 'status', '--porcelain',
+                               '--', 'package.json', 'package-lock.json'], cwd=PI)
+    if changes:
+        raise RuntimeError('review and commit or stash changes to pi/package.json and pi/package-lock.json first')
+
+
+def sync_extensions(release):
+    manifest = json.loads(read_file(PI / 'package.json'))
+    for key in manifest.get('overrides', {}):
+        if key.startswith(SDK + '@') and key != f'{SDK}@{release}':
+            print('WARN  Review the older SDK override in pi/package.json; it was not carried forward.')
+    npm = [HOME / '.local/bin/npm', '--ignore-scripts', '--no-fund', '--no-audit']
+    if manifest['devDependencies'][SDK] != release:
+        check_clean()
+        sp.run([*npm, 'install', '--save-dev', '--save-exact', f'{SDK}@{release}'], cwd=PI, check=True)
+        print('Updated extension dependencies. Review git diff -- pi/package.json pi/package-lock.json')
+    else:
+        print(f'Extension target: {release}; no manifest changes needed.')
+    versions = [json.loads(read_file(PI / 'package.json'))['devDependencies'][SDK],
+                json.loads(read_file(PI / 'package-lock.json'))['packages']['node_modules/' + SDK]['version'],
+                json.loads(read_file(PI / 'node_modules' / SDK / 'package.json'))['version']]
+    if any(value != release for value in versions):
+        raise RuntimeError('SDK mismatch; review pi/package-lock.json and run npm ci in pi/')
+    for task in ('typecheck', 'test'):
+        sp.run([*npm, '--offline', 'run', task], cwd=PI, check=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--sync', action='store_true', help='skip pi update and reconcile the installed version')
+    args = parser.parse_args()
+    sys.stdout.reconfigure(line_buffering=True)
+    if os.geteuid() == 0 or HOME == Path('/home/agent'):
+        parser.error('run on the host as your normal user')
+    os.chdir('/')  # Never update from a project-controlled working directory.
+    os.environ.clear()
+    os.environ.update(HOME=str(HOME), PATH=f'{HOME}/.local/bin:/usr/bin', XDG_RUNTIME_DIR=f'/run/user/{os.getuid()}')
+    before = managed_version(HOME)
+    if not args.sync:
+        check_clean()
+        sp.run([HOME / '.pi/agent/bin/pi', 'update'], check=True)
+    release = managed_version(HOME)
+    print(f'Managed Pi: {release}' if before == release else f'Managed Pi: {before} -> {release}')
+    if not args.sync and release == before:
+        print('Already current. Use pi-update --sync to repair drift.')
+        return 0
+    failed = False
+    for label, action in [('Broker', restart_broker), ('Extensions', sync_extensions)]:
+        try:
+            action(release)
+        except (OSError, sp.SubprocessError, RuntimeError, ValueError, KeyError, TypeError) as exc:
+            print(f'{label} failed: {exc}', file=sys.stderr)
+            failed = True
+    if failed:
+        print('Partial sync: review the errors and retry pi-update --sync. Managed Pi was not rolled back.', file=sys.stderr)
+    if not failed:
+        print('Reopen any sandboxed Pi panes still using the previous release.')
+    return int(failed)
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except (OSError, sp.SubprocessError, RuntimeError, ValueError) as exc:
+        sys.exit(f'pi-update: {exc}')

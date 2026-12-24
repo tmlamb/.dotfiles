@@ -85,9 +85,9 @@ function streamSimple(model: Model<Api>, context: TranscriptContext, options: Si
 export default async function (pi: ExtensionAPI) {
     const network = process.env.PI_SANDBOX_NETWORK;
     pi.on('session_start', (_event, ctx) => {
-        if (ctx.mode === 'tui' && network) {
-            ctx.ui.setStatus('sandbox', ctx.ui.theme.fg(network === 'host' ? 'warning' : 'accent',
-                `🔒 Sandbox · Network: ${network}`));
+        if (ctx.mode === 'tui' && network && process.env.ZIPLINE_TMUX_STATUS !== '1') {
+            ctx.ui.setStatus('sandbox', ctx.ui.theme.fg(network === 'host' ? 'warning' : 'success',
+                network === 'host' ? '🌐 Networked' : '🔒 Restricted'));
         }
     });
     const response = await send('/models', AbortSignal.timeout(15_000));

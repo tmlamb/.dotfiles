@@ -1,3 +1,4 @@
+^/\.pi/agent/(auth\.json|settings\.json|sessions|install|npm)$
 ^/node_modules$
 ^/test$
 ^/tsconfig\.json$

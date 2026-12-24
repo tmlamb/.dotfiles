@@ -21,7 +21,7 @@ set $menu wmenu-run
 ### Output configuration
 #
 # Default wallpaper (more resolutions are available in /usr/share/backgrounds/sway/)
-output * bg /home/tom/pictures/bg.jpg fill
+output * bg ~/pictures/bg.jpg fill
 #
 # Example configuration:
 #
@@ -211,8 +211,11 @@ bindsym $mod+r mode "resize"
     # Special keys to adjust brightness via brightnessctl
     bindsym --locked XF86MonBrightnessDown exec brightnessctl set 5%-
     bindsym --locked XF86MonBrightnessUp exec brightnessctl set 5%+
-    # Special key to take a screenshot with grim
+    # Screenshots: Shift selects a region, Ctrl copies instead of saving.
     bindsym Print exec grim
+    bindsym Ctrl+Print exec grim - | wl-copy --type image/png
+    bindsym Shift+Print exec region=$(slurp) && grim -g "$region"
+    bindsym Ctrl+Shift+Print exec region=$(slurp) && grim -g "$region" - | wl-copy --type image/png
     # Media controls
     bindsym XF86AudioPlay exec playerctl play-pause
     bindsym XF86AudioNext exec playerctl next
@@ -220,7 +223,7 @@ bindsym $mod+r mode "resize"
 
 bar {
     position bottom
-    status_command exec /home/tom/.config/sway/status.sh
+    status_command exec ~/.config/sway/status.sh
 
     colors {
         statusline #ffffff

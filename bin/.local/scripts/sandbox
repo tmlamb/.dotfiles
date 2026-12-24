@@ -6,19 +6,48 @@ unset CDPATH
 
 # The launcher owns the policy. Zipline supplies paths, never Bubblewrap flags.
 main() {
+    # Diagnostics run before project discovery or any state/bridge setup.
+    if [[ ${1:-} == doctor ]]; then
+        shift
+        local doctor
+        doctor=$(dirname "$(realpath -- "${BASH_SOURCE[0]}")")/../lib/sandbox/doctor.py
+        [[ -x /usr/bin/python3 ]] || die 'doctor requires Python 3.11 or newer'
+        [[ -f $doctor ]] || die 'missing doctor.py; restore the bin package'
+        exec /usr/bin/env -i PATH=/usr/bin LC_ALL=C HOME="$HOME" XDG_RUNTIME_DIR="/run/user/$EUID" \
+            /usr/bin/python3 -ISB "$doctor" "$@"
+    fi
     parse_arguments "$@"
     check_host
     locate_runtimes
     select_workspace
     plan_workspace_mounts
+    if [[ $check_only == true ]]; then
+        jq -cn --arg class "$directory_class" --arg access "$directory_access" --arg agent "$directory_agent" \
+            --argjson approval "$approval" '{ $class, $access, $agent, $approval }'
+        return
+    fi
     if [[ $keep_cwd == true ]]; then preserve_working_directory; fi
     local digest
     digest=$(scope_identity | sha256sum)
-    state=$state_root/projects/${digest%% *}
+    project=$state_root/projects/${digest%% *}
+    state=$project
+    if [[ $workspace == true ]]; then state=$project/workspace; fi
+    if [[ $prefetch == true ]]; then
+        # Replace all project grants before sharing networking. The helper gets
+        # one lockfile and a cache, never project code, .npmrc or Pi's home.
+        [[ -f $cwd/package-lock.json && ! -L $cwd/package-lock.json ]] || die 'expected a regular package-lock.json'
+        workspace_mounts=(--ro-bind "$cwd/package-lock.json" /opt/package-lock.json
+            --ro-bind "$helpers/npm-prefetch.mjs" /opt/npm-prefetch.mjs)
+        cwd=/tmp
+    fi
     build_sandbox
-    if [[ $network == host ]]; then share_host_network; fi
+    if [[ $network == host || $prefetch == true ]]; then share_host_network; fi
     if [[ $broker == true ]]; then grant_model_access; fi
-    if [[ ${command[0]} == pi ]]; then
+    if [[ $prefetch == true ]]; then
+        bwrap+=(--setenv HOME /tmp)
+    elif [[ $workspace == true ]]; then
+        setup_workspace
+    elif [[ ${command[0]} == pi ]]; then
         inherit_pi_profile
         if [[ -t 0 && -t 1 ]]; then relay_resize; fi
     elif [[ ${command[0]} == bash && ${#command[@]} == 1 && -t 0 && -t 1 ]]; then
@@ -27,15 +56,40 @@ main() {
         command=(/usr/bin/script -qe -c 'exec /usr/bin/bash' /dev/null)
         relay_resize
     fi
+    if [[ $forward != 0 ]]; then
+        bwrap+=(--ro-bind "$helpers/forward.py" /opt/workspace/forward.py)
+        command=(/usr/bin/python3 -IS /opt/workspace/forward.py "$forward" "${command[@]}")
+    fi
     reject_nested_mounts
     prepare_state
     if [[ $broker == true && ${ZIPLINE_UNREAD:-} == 1 && -n ${TMUX:-} && ${TMUX_PANE:-} =~ ^%[0-9]+$ ]]; then
         connect_unread_indicator
     fi
 
-    printf 'sandbox: writable checkout %s\n' "${checkouts[@]}" >&2
-    printf 'sandbox: network %s | state %s\n' "$network" "$state" >&2
-    exec /usr/bin/bwrap "${bwrap[@]}" --remount-ro / -- "${command[@]}"
+    if [[ $prefetch == false && -t 0 && -t 1 && -n ${TMUX_PANE:-} ]] &&
+        /usr/bin/python3 -ISB "$helpers/../zipline/status.py" "$network"; then
+        # Pass only the display hint, never the tmux socket or pane ID.
+        bwrap+=(--setenv ZIPLINE_TMUX_STATUS 1)
+    fi
+    if [[ $prefetch == false && $grant_type == directory ]]; then
+        printf 'sandbox: %s directory %s | agent %s\n' "$directory_access" "${checkouts[0]}" "$directory_agent" >&2
+    fi
+    if [[ $prefetch == true || ${ZIPLINE_MANAGED:-} != 1 || ! -t 0 || ! -t 1 ]]; then
+        if [[ $prefetch == true ]]; then
+            printf 'sandbox: public npm prefetch only; no checkout mounted\n' >&2
+            network='host (fixed downloader)'
+        elif [[ $grant_type == checkout ]]; then
+            printf 'sandbox: writable checkout %s\n' "${checkouts[@]}" >&2
+        fi
+        printf 'sandbox: network %s | state %s\n' "$network" "$state" >&2
+    fi
+    # Scope mode preserves the controlling terminal, descriptors and exit status.
+    # Never let systemd expand dollar signs in argv, including literal Pi prompts.
+    # Broker/test socket directories need not contain the host user manager.
+    export XDG_RUNTIME_DIR=/run/user/$EUID
+    exec /usr/bin/systemd-run --user --scope --quiet --expand-environment=no \
+        --description='Repository sandbox' -p CPUQuota=400% -p MemoryMax=8G -p TasksMax=512 \
+        -- /usr/bin/python3 -ISB "$helpers/policy.py" "$forward" "${bwrap[@]}" -- "${command[@]}"
 }
 
 die() {
@@ -44,8 +98,13 @@ die() {
 }
 
 usage() {
-    printf '%s\n' 'Usage: sandbox [--repo DIR] [--broker] [--network none|host] [--] COMMAND [ARG...]' \
+    printf '%s\n' 'Usage: sandbox [--repo DIR | --directory DIR] [--broker] [--network none|host] [--] COMMAND [ARG...]' \
+        '       sandbox doctor [--project DIR]  (read-only host and package-manager checks)' \
+        '       sandbox --check-directory DIR [options]  (inspect policy, without launching)' \
+        'Directory options: --access auto|read-only|read-write --agent auto|on|off --approve-sensitive' \
         '       sandbox --context DIR --worktree DIR [--worktree DIR ...] [--broker] [--network none|host] COMMAND ...' \
+        '       sandbox [--repo DIR] --prefetch-npm' \
+        'Use --workspace [--forward PORT] for broker-free tools and optional host loopback forwarding.' \
         'Use --keep-cwd to start in the current directory within the granted scope.' \
         'Defaults: nearest checkout, no network. Host model access: sandbox --broker pi'
 }
@@ -53,7 +112,15 @@ usage() {
 parse_arguments() {
     network=none
     broker=false
+    workspace=false
+    prefetch=false
+    forward=0
     context=
+    grant_type=checkout
+    directory_access=auto
+    directory_agent=auto
+    approved=false
+    check_only=false
     requested_paths=()
     linked_only=false
     keep_cwd=false
@@ -62,7 +129,23 @@ parse_arguments() {
         case $1 in
             --help) usage; exit 0 ;;
             --broker) broker=true; shift ;;
+            --workspace) workspace=true; shift ;;
+            --prefetch-npm) prefetch=true; workspace=true; shift ;;
+            --forward)
+                [[ ${2:-} =~ ^[1-9][0-9]{3,4}$ ]] || die 'expected port 1024-65535'
+                (( $2 >= 1024 && $2 <= 65535 )) || die 'expected port 1024-65535'
+                forward=$2
+                shift 2 ;;
             --keep-cwd) keep_cwd=true; shift ;;
+            --access) directory_access=${2:?missing access}; shift 2 ;;
+            --agent) directory_agent=${2:?missing agent policy}; shift 2 ;;
+            --approve-sensitive) approved=true; shift ;;
+            --directory|--check-directory)
+                [[ -n ${2:-} ]] || die 'missing directory'
+                if [[ $1 == --check-directory ]]; then check_only=true; fi
+                grant_type=directory
+                requested_paths+=("$2")
+                shift 2 ;;
             --repo|--worktree)
                 [[ -n ${2:-} ]] || die 'missing repository'
                 if [[ $1 == --worktree ]]; then linked_only=true; fi
@@ -81,9 +164,26 @@ parse_arguments() {
             *) break ;;
         esac
     done
-    (($#)) || { usage >&2; exit 1; }
     [[ $network == none || $network == host ]] || die 'expected network mode none or host'
+    if [[ $grant_type != directory && ( $directory_access != auto || $directory_agent != auto || $approved == true ) ]]; then
+        die 'directory permissions require --directory'
+    fi
+    if [[ $check_only == true ]]; then
+        [[ $# == 0 && $broker == false && $prefetch == false ]] || die 'directory check accepts no command, broker or prefetch'
+        return 0
+    fi
+    if [[ $prefetch == true ]]; then
+        [[ $# == 0 && $forward == 0 && $network == none && $broker == false ]] || die 'prefetch accepts no command, broker or network overrides'
+        set -- /opt/node/bin/node /opt/npm-prefetch.mjs
+    fi
+    (($#)) || { usage >&2; exit 1; }
     command=("$@")
+    if [[ $forward != 0 && ( $workspace != true || $network != none ) ]]; then
+        die '--forward requires --workspace and network none'
+    fi
+    if [[ $workspace == true && ( $broker == true || $1 == pi ) ]]; then
+        die 'workspace tools cannot use Pi or the broker; use the agent window'
+    fi
 }
 
 # NUL termination lets us reject even a trailing newline before Bash strips it.
@@ -110,6 +210,8 @@ check_host() {
     [[ $home == /home/* && ${home#/home/} != */* && $home != /home/agent && -O $home ]] ||
         die 'expected a user-owned /home/USER'
     state_root=$home/.local/state/sandbox
+    helpers=$(dirname "$(resolve "${BASH_SOURCE[0]}")")/../lib/sandbox
+    [[ -f $helpers/policy.py && -r $helpers/policy.py ]] || die 'missing policy.py; reinstall the bin Stow package'
 }
 
 locate_runtimes() {
@@ -132,7 +234,11 @@ locate_runtimes() {
 
 select_workspace() {
     local root
-    if [[ -n $context ]]; then
+    if [[ $grant_type == directory ]]; then
+        [[ -z $context && ${#requested_paths[@]} == 1 ]] || die 'directory grants cannot be combined'
+        cwd=$(resolve "${requested_paths[0]}")
+        [[ $cwd == "${requested_paths[0]}" ]] || die 'expected canonical directory path'
+    elif [[ -n $context ]]; then
         ((${#requested_paths[@]})) || die 'empty context'
         linked_only=true
         context=$(resolve "$context")
@@ -220,7 +326,120 @@ plan_checkout() {
         plan_linked_metadata "$tree"
     elif [[ $linked_only == true || ! -d $tree/.git || ! -f $tree/.git/HEAD ]]; then
         die "expected a registered worktree or standalone checkout: $tree"
+    elif [[ $workspace == true ]]; then
+        mount_metadata "$tree/.git"
     fi
+}
+
+# Resolve defaults once per launch, not just in the picker. The agent includes
+# a host inference channel even when the network namespace is isolated.
+directory_permissions() {
+    local relative=${cwd#"$home/"} credential
+    approval=false
+    # Only explicit project roots opt into writes and model access. Neither a
+    # visible name nor a project-controlled .git directory establishes trust.
+    case $relative in
+        workspaces/*|go/src/*) directory_class=development ;;
+        go|go/pkg|go/pkg/*) directory_class=toolchain ;;
+        Downloads|Downloads/*|Dropbox|Dropbox/*|pictures|pictures/*|screenshots|screenshots/*|'Calibre Library'|'Calibre Library'/*)
+            directory_class=personal ;;
+        .config|.config/*|.dotfiles|.dotfiles/*|.agents|.agents/*|.vim|.vim/*|.oh-my-zsh|.oh-my-zsh/*)
+            directory_class=config ;;
+        *) directory_class=unknown ;;
+    esac
+    for credential in "$@"; do
+        if [[ $cwd/ == "$credential/"* ]]; then directory_class=credentials; break; fi
+    done
+    if [[ $directory_class == development ]]; then
+        if [[ $directory_access == auto ]]; then directory_access=read-write; fi
+        if [[ $directory_agent == auto ]]; then directory_agent=on; fi
+    else
+        if [[ $directory_access == auto ]]; then directory_access=read-only; fi
+        if [[ $directory_agent == auto ]]; then directory_agent=off; fi
+        [[ $forward == 0 && $prefetch == false ]] || die 'no forwarding or prefetch for sensitive directories'
+        if [[ $directory_class == toolchain && $directory_access == read-write ]]; then
+            die 'Go toolchain and module cache are read-only; select a source project instead'
+        fi
+        if [[ $directory_class == credentials ]]; then
+            [[ $network == none && $directory_access == read-only && $directory_agent == off ]] ||
+                die 'credentials require Restricted mode, read-only access and agent off'
+            approval=true
+        elif [[ $network == host || $directory_access == read-write || $directory_agent == on ]]; then
+            approval=true
+        fi
+    fi
+    [[ $directory_access == read-only || $directory_access == read-write ]] || die 'invalid directory access'
+    [[ $directory_agent == on || $directory_agent == off ]] || die 'invalid directory agent policy'
+    if [[ $directory_agent == off ]]; then
+        [[ $broker == false && ${command[0]:-} != pi ]] || die 'agent and broker disabled for this directory'
+        workspace=true
+    fi
+    if [[ $check_only == false && $approval == true && $approved != true ]]; then
+        die 'sensitive directory: review --check-directory first, then explicitly pass --approve-sensitive'
+    fi
+}
+
+# An ordinary directory has no registration or manifest limiting its contents.
+# Validate the physical grant before creating a session and again for every pane.
+plan_directory() {
+    local reserved problem
+    # Use the same list for direct grants, relocated profiles and parent masks.
+    local -a credentials=(
+        "$home"/{.ssh,.gnupg,.aws,.kube,.docker,.password-store,.pki,.mozilla,.azure,.npm,.claude}
+        "$home"/{.pulumi,.expo,.dropbox,.zen,.pi/agent,.local/share/keyrings,.local/share/opencode}
+        "$home/.config"/{gh,gcloud,Bitwarden,keepassxc,github-copilot,google-chrome,chromium,mozilla}
+    )
+    validate_workspace_dir "$cwd"
+    [[ $cwd/ != */.git/* && $cwd/ != */.bare/* ]] || die 'cannot grant Git metadata as a directory'
+    directory_permissions "${credentials[@]}"
+    # Zipline resolves the selection before dispatch. Also reserve the physical
+    # targets of relocated host profiles (e.g. ~/.ssh -> ~/private/keys).
+    local profile
+    for profile in "${credentials[@]}" "$home"/{.config,.cache,.local,.dotfiles,.pi,.agents,.oh-my-zsh,bin,go/bin}; do
+        [[ -L $profile && -d $profile ]] || continue
+        reserved=$(resolve "$profile")
+        if paths_overlap "$cwd" "$reserved"; then die 'directory overlaps a linked host profile or tool directory'; fi
+    done
+    # Protect the actual launcher installation even with a nonstandard Stow root.
+    local library launcher
+    library=$(resolve "$helpers")
+    launcher=$(resolve "${BASH_SOURCE[0]}")
+    for reserved in "$home/bin" "$home/go/bin" "$library" "$launcher" \
+        "$home/.local"/{bin,scripts,lib,share/nvim} "$home/.dotfiles/bin/.local"/{scripts,lib}; do
+        paths_overlap "$cwd" "$reserved" || continue
+        # Inspect a configuration tree containing the installed launcher only
+        # read-only. Never grant its implementation directory or writable alias.
+        if [[ $directory_access == read-only && $reserved == "$cwd/"* && ( $directory_class == config || $directory_class == toolchain ) ]]; then continue; fi
+        die "directory overlaps host tools: $reserved"
+    done
+    checkouts=("$cwd")
+    mount_roots+=("$cwd")
+    reject_nested_mounts "$cwd"
+
+    # Do not follow links or print project-controlled names to the terminal.
+    # A read-only bind still exposes a socket, FIFO or hard-linked secret.
+    problem=$(cd -- "$cwd" && find . -xdev -mindepth 1 \
+        \( \( -name .git ! -path ./.git -o -name .bare -o -name .zipline.json \) -printf 'nested repository or context' -quit \) -o \
+        \( ! -type d ! -type f ! -type l -printf 'socket, FIFO or device' -quit \) -o \
+        \( -type f -links +1 -printf 'hard-linked file' -quit \) \
+        2>/dev/null) || die 'cannot inspect directory contents; check permissions'
+    [[ -z $problem ]] || die "directory contains a $problem; select a narrower directory"
+
+    if [[ $directory_access == read-only ]]; then
+        workspace_mounts=(--ro-bind "$cwd" "$cwd")
+    else
+        workspace_mounts=(--bind "$cwd" "$cwd")
+    fi
+    # Opening a parent must not grant its credential stores or installed Go
+    # tools. Cover real child directories with empty, read-only mounts. Never
+    # mount through a link or create a missing mountpoint in the live tree.
+    for reserved in "${credentials[@]}" "$home/go/bin"; do
+        [[ $reserved == "$cwd/"* && -e $reserved && ! -L $reserved ]] || continue
+        [[ -d $reserved && $(resolve "$reserved") == "$reserved" ]] || die 'unsafe protected child path'
+        workspace_mounts+=(--tmpfs "$reserved" --remount-ro "$reserved")
+    done
+    # Never follow a gitfile to add grants outside the selected directory.
+    if [[ -e $cwd/.git || -L $cwd/.git ]]; then mount_metadata "$cwd/.git"; fi
 }
 
 plan_workspace_mounts() {
@@ -229,6 +448,10 @@ plan_workspace_mounts() {
     workspace_mounts=()
     mount_roots=(/usr "$state_root" "$release" "$npm")
 
+    if [[ $grant_type == directory ]]; then
+        plan_directory
+        return
+    fi
     # Starting in a context grants only the two files, not the directory.
     if [[ -n $context ]]; then
         validate_workspace_dir "$context"
@@ -251,6 +474,7 @@ reject_nested_mounts() {
     while IFS= read -r encoded; do
         printf -v target '%b' "$encoded"
         [[ $target != "$state_root" ]] || die "unexpected state mount: $target"
+        [[ $target != "${1:-}" ]] || die 'cannot grant a mount point; select a project directory instead'
         for root in "${mount_roots[@]}"; do
             [[ $target != "$root/"* ]] || die "unexpected nested mount: $target"
         done
@@ -260,7 +484,9 @@ reject_nested_mounts() {
 # Persistent state ------------------------------------------------------------
 
 scope_identity() {
-    if [[ -n $context ]]; then
+    if [[ $grant_type == directory ]]; then
+        printf 'directory\0%s\0%s\0%s\0%s' "${checkouts[0]}" "$directory_access" "$directory_agent" "$network"
+    elif [[ -n $context ]]; then
         # Changing membership changes the trust boundary. Reordering does not.
         printf 'context\0%s\0' "$context"
         printf '%s\0' "${checkouts[@]}" | sort -z
@@ -272,7 +498,8 @@ scope_identity() {
 ensure_state_dir() {
     local dir=$1 mode
     [[ ! -L $dir ]] || die "symlink in state path: $dir"
-    [[ -e $dir ]] || mkdir -m 700 -- "$dir"
+    # Multiple panes can initialize the same scope concurrently.
+    [[ -e $dir ]] || mkdir -m 700 -- "$dir" 2>/dev/null || [[ -d $dir && ! -L $dir ]]
     [[ -d $dir && -O $dir ]] || die "unsafe state directory: $dir"
     mode=$(stat -c %a -- "$dir")
     (( (8#$mode & 0022) == 0 )) || die "shared writable state directory: $dir"
@@ -281,15 +508,33 @@ ensure_state_dir() {
     fi
 }
 
+check_state_marker() {
+    local marker=$state/repository tmp expected
+    # A context's identity is independent of member order. Accept older markers
+    # in launch order, but never follow links or read an unbounded file.
+    expected=$(printf '%s\n' ${context:+"$context"} "${checkouts[@]}" | sort)
+    if [[ ! -e $marker && ! -L $marker ]]; then
+        # Publish only a complete marker. A competing first pane may win.
+        tmp=$(mktemp "$state/.repository.XXXXXXXX")
+        printf '%s\n' "$expected" >"$tmp" || { rm -f -- "$tmp"; die 'cannot write state marker'; }
+        ln -T -- "$tmp" "$marker" 2>/dev/null || [[ -e $marker ]] || {
+            rm -f -- "$tmp"; die 'cannot publish state marker';
+        }
+        rm -f -- "$tmp"
+    fi
+    [[ ! -L $marker && -f $marker && -O $marker &&
+       $(stat -c '%a:%s' -- "$marker") == "600:$((${#expected} + 1))" ]] || die 'unsafe state marker'
+    printf '%s\n' "$expected" | cmp -s - <(sort -- "$marker") || die 'state marker does not match grants'
+}
+
 prepare_state() {
     local dir
     # Check each parent before descending rather than following links with mkdir -p.
-    for dir in "$home/.local" "$home/.local/state" "$state_root" "$state_root/projects" "$state" "$state"/{home,agent,cache}; do
+    for dir in "$home/.local" "$home/.local/state" "$state_root" "$state_root/projects" "$project" "$state" "$state"/{home,cache}; do
         ensure_state_dir "$dir"
     done
-    if [[ ! -e $state/repository ]]; then
-        (set -C; printf '%s\n' ${context:+"$context"} "${checkouts[@]}" > "$state/repository")
-    fi
+    if [[ $workspace == false ]]; then ensure_state_dir "$state/agent"; fi
+    check_state_marker
 }
 
 # Bubblewrap policy -----------------------------------------------------------
@@ -322,28 +567,199 @@ build_sandbox() {
         --ro-bind-data 3 /etc/passwd --ro-bind-data 4 /etc/group
         --ro-bind-data 5 /etc/hosts --ro-bind-data 6 /etc/nsswitch.conf
 
-        --ro-bind "$release" /opt/pi/release
-        --symlink ../release/node_modules/.bin/pi /opt/pi/bin/pi
         --ro-bind "$node" /opt/node/bin/node
         --ro-bind "$npm" /opt/node/lib/node_modules/npm
         --symlink ../lib/node_modules/npm/bin/npm-cli.js /opt/node/bin/npm
         --symlink ../lib/node_modules/npm/bin/npx-cli.js /opt/node/bin/npx
 
-        --bind "$state/home" /home/agent
-        --bind "$state/agent" /var/lib/pi-agent
         --bind "$state/cache" /var/cache/agent
         "${workspace_mounts[@]}" --chdir "$cwd"
 
         --setenv PATH /opt/pi/bin:/opt/node/bin:/usr/bin --setenv SHELL /bin/bash
         --setenv USER agent --setenv LOGNAME agent --setenv LANG C.UTF-8 --setenv TMPDIR /tmp
-        --setenv HOME /home/agent --setenv PI_CODING_AGENT_DIR /var/lib/pi-agent --setenv PI_OFFLINE 1
+        --setenv HOME /home/agent
         --setenv XDG_CONFIG_HOME /home/agent/.config --setenv XDG_DATA_HOME /home/agent/.local/share
         --setenv XDG_STATE_HOME /home/agent/.local/state --setenv XDG_CACHE_HOME /var/cache/agent
         --setenv XDG_RUNTIME_DIR /run/agent
     )
+    if [[ $prefetch == false ]]; then
+        bwrap+=(--bind "$state/home" /home/agent)
+        inherit_pnpm
+    fi
+    if [[ $workspace == false ]]; then
+        bwrap+=(--ro-bind "$release" /opt/pi/release --symlink ../release/node_modules/.bin/pi /opt/pi/bin/pi
+            --bind "$state/agent" /var/lib/pi-agent
+            --setenv PI_CODING_AGENT_DIR /var/lib/pi-agent --setenv PI_OFFLINE 1)
+    fi
     for var in TERM COLORTERM; do
         if [[ ${!var:-} =~ ^[a-zA-Z0-9._+-]{1,64}$ ]]; then bwrap+=(--setenv "$var" "${!var}"); fi
     done
+}
+
+# Share the Corepack shims and installed pnpm releases, never the user's
+# package store or npm configuration. Corepack reads project pins inside bwrap.
+inherit_pnpm() {
+    local dist=$home/.local/lib/node_modules/corepack/dist cache=$home/.cache/node/corepack
+    local dir version default=''
+    [[ -f $dist/pnpm.js && -d $cache/v1/pnpm ]] || return 0
+    [[ $(resolve "$dist") == "$dist" && $(resolve "$cache/v1/pnpm") == "$cache/v1/pnpm" ]] ||
+        die 'unexpected Corepack runtime link'
+    [[ -f ${dist%/*}/package.json && ! -L ${dist%/*}/package.json ]] || die 'invalid Corepack manifest'
+    mount_roots+=("$dist" "$cache/v1/pnpm")
+    # Corepack already enforces the project pin. Avoid pnpm 12 trying to
+    # resolve its own version from registry metadata a second time.
+    bwrap+=(--ro-bind "$dist" /opt/node/lib/node_modules/corepack/dist
+        --ro-bind "${dist%/*}/package.json" /opt/node/lib/node_modules/corepack/package.json
+        --symlink ../lib/node_modules/corepack/dist/pnpm.js /opt/node/bin/pnpm
+        --symlink ../lib/node_modules/corepack/dist/pnpx.js /opt/node/bin/pnpx
+        --setenv COREPACK_HOME /opt/corepack --setenv COREPACK_DEFAULT_TO_LATEST 0
+        --setenv COREPACK_ENABLE_NETWORK 0 --setenv pnpm_config_pm_on_fail ignore
+        --setenv pnpm_config_store_dir /var/cache/agent/pnpm-store)
+    for dir in "$cache"/v1/pnpm/*; do
+        version=${dir##*/}
+        [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && ! -L $dir && -f $dir/.corepack ]] || continue
+        bwrap+=(--ro-bind "$dir" "/opt/corepack/v1/pnpm/$version")
+    done
+    if [[ -f $cache/lastKnownGood.json && ! -L $cache/lastKnownGood.json ]]; then
+        default=$(jq -r '.pnpm // empty' "$cache/lastKnownGood.json")
+        if [[ $default =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            exec 9<<<"{\"pnpm\":\"$default\"}"
+            bwrap+=(--ro-bind-data 9 /opt/corepack/lastKnownGood.json)
+        fi
+    fi
+}
+
+# Mount only specific resources in a fresh tree outside the writable HOME.
+# With stow --no-folding the directory is real but its files are relative
+# links into ~/.dotfiles. Rebuild only the installed leaves, never bind the
+# backing package (which may also contain unstowed files or credentials).
+mount_stow_tree() {
+    local source=$1 dest=$2 backing=$3 entry file target
+    mount_roots+=("$backing")
+    bwrap+=(--tmpfs "$dest")
+    while IFS= read -r -d '' entry; do
+        if [[ -z $entry ]]; then
+            bwrap+=(--remount-ro "$dest")
+            return 0
+        fi
+        file=$source/$entry
+        target=$(resolve "$file")
+        [[ -f $target && ( $target == "$file" || $target == "$backing/$entry" ) ]] ||
+            die "unexpected Stow profile entry: $entry"
+        bwrap+=(--ro-bind "$target" "$dest/$entry")
+    done < <(find "$source" -xdev \( -name .git -o -name .npmrc -o -name .netrc -o -name .env \) \
+        -prune -o ! -type d -printf '%P\0' && printf '\0')
+    die 'failed to inspect Stow profile'
+}
+
+# Stow may link the resource itself or one of its parents.
+workspace_resource() {
+    local relative=$1 package=$2 dest=/opt/workspace/$3 source
+    [[ -e $home/$relative || -L $home/$relative ]] || return 0
+    source=$(resolve "$home/$relative")
+    if [[ $source != "$home/$relative" && $source != "$home/.dotfiles/$package/$relative" ]]; then
+        die "unexpected workspace resource link: $relative"
+    fi
+    [[ -f $source || -d $source ]] || die "invalid workspace resource: $relative"
+    mount_roots+=("$source")
+    if [[ $source == "$home/$relative" && -d $source && -d $home/.dotfiles/$package/$relative ]]; then
+        mount_stow_tree "$source" "$dest" "$home/.dotfiles/$package/$relative"
+        return
+    fi
+    bwrap+=(--ro-bind "$source" "$dest")
+    [[ -d $source ]] || return 0
+    # Do not carry package manager credentials, Git remotes or IPC endpoints
+    # along with installed code. Never follow child links on the host.
+    local entry mask
+    while IFS= read -r -d '' entry; do
+        [[ -n $entry ]] || return 0
+        mask=$dest/$entry
+        if [[ -L $source/$entry ]]; then
+            die "unexpected profile metadata link: $entry"
+        elif [[ -d $source/$entry ]]; then
+            bwrap+=(--tmpfs "$mask" --remount-ro "$mask")
+        elif [[ -f $source/$entry ]]; then
+            bwrap+=(--ro-bind /dev/null "$mask")
+        else
+            die "unexpected profile special file: $entry"
+        fi
+    done < <(find "$source" -xdev \( -name .git -o -name .npmrc -o -name .netrc -o -name .env \
+        -o ! \( -type d -o -type f -o -type l \) \) -prune -printf '%P\0' && printf '\0')
+    die "failed to inspect workspace profile: $relative"
+}
+
+inherit_workspace_profile() {
+    local part
+    if [[ -f $home/.config/nvim/init.lua && -d $home/.local/share/nvim/lazy/lazy.nvim ]]; then
+        workspace_resource .config/nvim/init.lua nvim personal.lua
+        for part in lua plugin lsp after snippets lazy-lock.json; do
+            workspace_resource ".config/nvim/$part" nvim "nvim/$part"
+        done
+        workspace_resource .local/share/nvim/lazy nvim lazy
+        workspace_resource .local/share/nvim/mason nvim mason
+    fi
+    if [[ -f $home/.zshrc && -f $home/.p10k.zsh && -f $home/.oh-my-zsh/oh-my-zsh.sh &&
+          -d $home/.oh-my-zsh/custom/themes/powerlevel10k ]]; then
+        workspace_resource .zshrc zsh zshrc
+        workspace_resource .p10k.zsh zsh p10k.zsh
+        workspace_resource .config/personal/alias personal alias
+        workspace_resource .cache/gitstatus/gitstatusd-linux-x86_64 zsh gitstatus/gitstatusd-linux-x86_64
+        for part in oh-my-zsh.sh lib tools functions completions plugins/git plugins/zsh-autosuggestions custom/themes/powerlevel10k; do
+            workspace_resource ".oh-my-zsh/$part" zsh "omz/$part"
+        done
+    fi
+}
+
+setup_workspace() {
+    local editor=/usr/local/bin/nvim runtime=/usr/local/share/nvim/runtime
+    inherit_workspace_profile
+    if [[ -x $editor && -d $runtime ]]; then
+        mount_roots+=("$runtime")
+        bwrap+=(--ro-bind "$editor" /opt/nvim/bin/nvim --ro-bind "$runtime" /opt/nvim/share/nvim/runtime)
+        if [[ -d /usr/local/lib/nvim/parser ]]; then
+            mount_roots+=(/usr/local/lib/nvim/parser)
+            bwrap+=(--ro-bind /usr/local/lib/nvim/parser /opt/nvim/lib/nvim/parser)
+        fi
+    fi
+    bwrap+=(--setenv PATH /opt/nvim/bin:/opt/node/bin:/usr/bin
+        --setenv ZIPLINE_SANDBOX workspace --setenv ZIPLINE_SANDBOX_NETWORK "$network"
+        --setenv EDITOR nvim --setenv SHELL /usr/bin/zsh --setenv ZDOTDIR /opt/workspace
+        --setenv npm_config_cache /var/cache/agent/npm
+        --ro-bind "$helpers/workspace.zsh" /opt/workspace/.zshrc
+        --ro-bind "$helpers/workspace.lua" /opt/workspace/nvim/init.lua
+        --setenv XDG_CONFIG_HOME /opt/workspace)
+    if [[ -t 0 && -t 1 ]]; then
+        if [[ ${directory_class:-} != credentials && -n ${WAYLAND_DISPLAY:-} && -x /usr/bin/wl-copy ]] &&
+            [[ ${command[0]} == nvim || ( ${command[0]} == zsh && ${ZIPLINE_EDITOR_SHELL:-} == 1 ) ]]; then
+            connect_workspace_clipboard
+        fi
+        case ${command[0]} in
+            zsh|bash)
+                if (( ${#command[@]} == 1 )); then
+                    local shell_command="exec /usr/bin/${command[0]}"
+                    if [[ ${ZIPLINE_MANAGED:-} == 1 ]]; then shell_command+=' -o ignoreeof'; fi
+                    command=(/usr/bin/script -qe -c "$shell_command" /dev/null)
+                    relay_resize
+                fi ;;
+            nvim|vim) relay_resize ;;
+        esac
+    fi
+}
+
+# Only the interactive editor pane gets a write-only text sink. Never mount
+# the Wayland socket or enable arbitrary OSC 52 requests in the tmux server.
+connect_workspace_clipboard() {
+    local dir socket
+    dir=$(mktemp -d "/run/user/$EUID/zipline-yank.XXXXXXXX")
+    socket=$dir/yank.sock
+    /usr/bin/python3 -ISB "$helpers/clipboard.py" "$socket" "$$" </dev/null >/dev/null 2>&1 &
+    for _ in {1..100}; do
+        [[ ! -S $socket ]] || break
+        sleep .01
+    done
+    [[ -S $socket ]] || die 'cannot start workspace clipboard listener'
+    bwrap+=(--ro-bind "$socket" /run/agent/yank.sock
+        --ro-bind "$helpers/clipboard.py" /opt/workspace/clipboard.py)
 }
 
 share_host_network() {
@@ -367,6 +783,10 @@ share_pi_resource() {
     fi
     [[ -f $source || -d $source ]] || die "invalid Pi resource: $path"
     mount_roots+=("$source")
+    if [[ $source == "$path" && -d $source && -d $home/.dotfiles/pi/$relative ]]; then
+        mount_stow_tree "$source" "/opt/pi-profile/$dest" "$home/.dotfiles/pi/$relative"
+        return
+    fi
     bwrap+=(--ro-bind "$source" "/opt/pi-profile/$dest")
 }
 
@@ -384,14 +804,15 @@ inherit_pi_profile() {
     done
     share_pi_resource "$agent/npm/node_modules" npm/node_modules
 
-    # Pass only display/interaction preferences and npm package declarations.
+    # Pass only model defaults, display/interaction preferences and npm package declarations.
     # Nulls reset previously inherited preferences when removed on the host.
     if [[ -e $agent/settings.json ]]; then
         [[ -f $agent/settings.json ]] || die 'expected Pi settings file'
         prefs=$(<"$agent/settings.json")
     fi
     prefs=$(jq -ce '
-        {theme, quietStartup, tuiMode, fullscreenExitOutput, fullscreenScrollbar,
+        {defaultProvider, defaultModel, defaultThinkingLevel,
+         theme, quietStartup, tuiMode, fullscreenExitOutput, fullscreenScrollbar,
          fullscreenCopyOnSelect, fullscreenWheelScrollLines, editorPaddingX,
          outputPad, autocompleteMaxVisible, showHardwareCursor,
          terminal: (.terminal | if . then {showImages, imageWidthCells, clearOnShrink,
@@ -461,16 +882,17 @@ connect_unread_indicator() {
 }
 
 listen_unread() {
-    local dir=$1 pane=$2 event flag=@zipline-unread hook='pane-focus-in[731]'
+    local dir=$1 pane=$2 event flag=@zipline-unread working=@zipline-working hook='pane-focus-in[731]'
     local viewed='#{&&:#{pane_active},#{&&:#{window_active_clients},#{m:*focused*,#{client_flags}}}}'
     trap 'rm -f "$dir/events"; rmdir "$dir"
-        tmux set-hook -put "$pane" "$hook" ";" set-option -put "$pane" "$flag" 2>/dev/null || :' EXIT
-    tmux set-hook -pt "$pane" "$hook" "set-option -pu $flag" ';' set-option -put "$pane" "$flag"
+        tmux set-hook -put "$pane" "$hook" ";" set-option -put "$pane" "$flag" ";" set-option -put "$pane" "$working" 2>/dev/null || :' EXIT
+    tmux set-hook -pt "$pane" "$hook" "set-option -pu $flag" ';' set-option -put "$pane" "$flag" ';' set-option -put "$pane" "$working"
     # $$ is the launching shell, replaced by bwrap. Don't replay queued bytes after exit.
     while IFS= read -rN1 event && kill -0 "$$" 2>/dev/null; do
         case $event in
-            1) tmux set-option -pFt "$pane" "$flag" "#{?${viewed},,1}" ;;
-            0) tmux set-option -put "$pane" "$flag" ;;
+            2) tmux set-option -put "$pane" "$flag" ';' set-option -pt "$pane" "$working" 1 ;;
+            1) tmux set-option -pFt "$pane" "$flag" "#{?${viewed},,1}" ';' set-option -put "$pane" "$working" ;;
+            0) tmux set-option -put "$pane" "$flag" ';' set-option -put "$pane" "$working" ;;
             *) continue ;;
         esac
         # Bound host process creation even if a project floods the FIFO.
@@ -507,6 +929,17 @@ grant_model_access() {
     local socket=${XDG_RUNTIME_DIR:-/run/user/$EUID}/pi-broker.sock extension
     [[ ${command[0]} == pi ]] || die '--broker requires pi as the command'
     [[ -S $socket && -O $socket && ! -L $socket ]] || die 'start pi-broker.socket with systemctl --user'
+    # A crashed/stopped listener can leave a socket inode behind. Check the
+    # local stream without sending prompts, credentials or a provider request.
+    /usr/bin/python3 -ISB -c '
+import socket, sys
+try:
+    with socket.socket(socket.AF_UNIX) as client:
+        client.settimeout(2)
+        client.connect(sys.argv[1])
+except OSError:
+    sys.exit(1)
+' "$socket" || die 'pi-broker socket is not accepting connections; check systemctl --user status pi-broker.socket'
     extension=$(resolve "$home/.local/lib/pi-broker/extension.ts")
     # Mount only the inference socket, never the host's runtime directory.
     bwrap+=(--ro-bind "$socket" /run/agent/pi-broker.sock --ro-bind "$extension" /opt/pi-broker/extension.ts)

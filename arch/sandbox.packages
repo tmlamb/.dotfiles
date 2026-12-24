@@ -1,0 +1,45 @@
+# Arch Linux, one official package per line. No AUR helpers or version pins.
+# Base OS and commands used directly by the launcher and installer.
+base
+bash
+coreutils
+findutils
+gawk
+grep
+sed
+util-linux
+systemd
+stow
+
+# Isolation, runtime policy and HTTPS trust store.
+bubblewrap
+libseccomp
+python
+ca-certificates
+
+# Zipline, interactive tools and repository management.
+fzf
+git
+github-cli
+iproute2
+jq
+neovim
+openssh
+ripgrep
+tmux
+zsh
+
+# Verification suite, including the isolated headless Wayland test.
+curl
+diffutils
+libcap
+procps-ng
+shellcheck
+sway
+tar
+wl-clipboard
+
+# Build tools for restoring editor plugins, parsers and language servers.
+gcc
+make
+unzip
