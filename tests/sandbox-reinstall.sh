@@ -99,8 +99,15 @@ grep -q 'invalid package' "$fixture/error"
 install=$home/.pi/agent/install
 mkdir -p "$install/releases/test/node_modules/.bin" "$home/.local/"{bin,lib/node_modules/npm/bin,share/nvim/lazy/lazy.nvim}
 printf 'test\n' >"$install/current-version"
-ln -s /usr/bin/true "$home/.local/bin/node"
-touch "$home/.local/lib/node_modules/npm/bin/"{npm,npx}-cli.js
+node=$home/.local/bin/node
+npm=$home/.local/lib/node_modules/npm
+install -m 755 /usr/bin/true "$node"
+mkdir "$npm/lib"
+touch "$npm/lib/cli.js"
+printf '%s\n' '{"name":"npm","version":"11.0.0"}' >"$npm/package.json"
+for cli in npm npx; do
+    install -m 755 /usr/bin/true "$home/.local/lib/node_modules/npm/bin/$cli-cli.js"
+done
 cat >"$install/releases/test/node_modules/.bin/pi" <<'PI'
 #!/usr/bin/bash
 set -eu
@@ -113,10 +120,46 @@ touch "$home/.dotfiles/pi/.pi/agent/extensions/mentor/unstowed" "$home/.pi/agent
 # Use a different home basename and hide the real home in the outer namespace.
 # The inner launcher still creates its own systemd scope, seccomp and mounts.
 export HOME=/home/second-user
-run=(bwrap --unshare-user --ro-bind / / --dev /dev --proc /proc --tmpfs /home --bind "$home" "$HOME" --chdir "$HOME/project"
-     -- "$HOME/.local/scripts/sandbox")
+outer=(bwrap --unshare-user --ro-bind / / --dev /dev --proc /proc --tmpfs /home
+       --bind "$home" "$HOME" --chdir "$HOME/project")
+# No TUN in the synthetic host: fail before executing anything, never fall
+# back to sharing the host namespace or silently start an offline workload.
+if "${outer[@]}" -- "$HOME/.local/scripts/sandbox" --network host touch ran >"$fixture/no-tun" 2>&1; then exit 1; fi
+grep -q 'cannot set up isolated internet access' "$fixture/no-tun"
+[[ ! -e $home/project/ran ]]
+# Only the outer synthetic host gets TUN. The inner matrix checks it is hidden.
+run=("${outer[@]}" --dev-bind /dev/net/tun /dev/net/tun -- "$HOME/.local/scripts/sandbox")
 "${run[@]}" --workspace bash -ec 'cd /opt/workspace/nvim; [[ -s lua/tom/init.lua && ! -w lua/tom/init.lua && -s lsp/ts_ls.lua ]]'
 "${run[@]}" pi
+
+# An atomic host upgrade at the approved locations needs no launcher edit.
+# Check host lookup before exec, not just an eventual failure of the CLI.
+reject_tool() {
+    if "$@" --workspace touch ran >"$fixture/error" 2>&1; then exit 1; fi
+    grep -Eq 'cannot grant toolchain|unexpected nested mount' "$fixture/error" || { head "$fixture/error"; exit 1; }
+    [[ ! -e $home/project/ran ]]
+}
+for version in 24.0.0 25.0.0; do
+    printf '#!/usr/bin/bash\necho v%s\n' "$version" >"$node.new"
+    chmod 755 "$node.new"
+    mv "$node.new" "$node"
+    printf '{"name":"npm","version":"%s"}\n' "$version" >"$npm/package.json"
+    # shellcheck disable=SC2016
+    "${run[@]}" --workspace bash -ec '
+        [[ $(node --version) == v"$1" && ! -w /opt/node/bin/node ]]
+        [[ $(jq -r .version /opt/node/lib/node_modules/npm/package.json) == "$1" ]]
+        [[ ! -w /opt/node/lib/node_modules/npm/package.json ]]' test "$version"
+done
+for path in "$node" "$npm" "$npm/bin/npx-cli.js" "$npm/lib/cli.js"; do
+    mv "$path" "$path.real"
+    reject_tool "${run[@]}"
+    ln -s "${path##*/}.real" "$path"
+    reject_tool "${run[@]}"
+    rm "$path"
+    mv "$path.real" "$path"
+done
+reject_tool "${outer[@]}" --ro-bind /usr/bin/true "$HOME/.local/bin/node" -- "$HOME/.local/scripts/sandbox"
+reject_tool "${outer[@]}" --tmpfs "$HOME/.local/lib/node_modules/npm/hidden" -- "$HOME/.local/scripts/sandbox"
 # Host resources stay protected even when selected explicitly. Use only the
 # synthetic profile; a rejection must occur before the command can run.
 mkdir -p "$home/.agents/skills" "$home/.ssh" "$home/.gnupg" "$home/bin" "$home/.config/zipline"
@@ -127,9 +170,11 @@ reject_directory() {
     if "${run[@]}" --directory "$@" true 2>"$fixture/error"; then exit 1; fi
     grep -Fq "$reason" "$fixture/error" || { head "$fixture/error" >&2; exit 1; }
 }
-for path in .local/bin .pi/agent bin .dotfiles/bin/.local/lib/sandbox; do
+mkdir -p "$home/.cache/node/corepack/v1/pnpm" "$home/.local/lib/node_modules/corepack"
+for path in .local/bin .pi/agent bin .dotfiles/bin/.local/lib/sandbox .cache/node .cache/node/corepack/v1/pnpm .local/lib/node_modules/corepack; do
     reject_directory 'overlaps' "$HOME/$path" --approve-sensitive
 done
+rmdir "$home/.local/lib/node_modules/corepack"
 reject_directory 'overlaps' "$HOME/.dotfiles" --access read-write --approve-sensitive
 for path in .ssh .gnupg; do
     reject_directory 'approve-sensitive' "$HOME/$path"

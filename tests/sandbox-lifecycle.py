@@ -88,7 +88,7 @@ class Lifecycle(unittest.TestCase):
         shutil.copy(BIN / 'scripts/sandbox', launcher)
         lib = root / 'lib/sandbox'
         lib.mkdir(parents=True, exist_ok=True)
-        for file in ('workspace.lua', 'workspace.zsh', 'forward.py', 'policy.py'):
+        for file in ('workspace.lua', 'workspace.zsh', 'forward.py', 'policy.py', 'toolchains.py'):
             shutil.copy(HELPERS / file, lib)
         return launcher
 

@@ -13,7 +13,8 @@ LIB = Path(__file__).resolve().parent
 REPO = LIB.parents[3]
 CGROUPS = Path('/sys/fs/cgroup')
 RUNTIME = Path(f'/run/user/{os.geteuid()}')
-VERSION = r'[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}'
+sys.path.insert(0, str(LIB))
+from toolchains import VERSION, Toolchains, read_file
 
 
 def run(*args, pass_fds=()):
@@ -36,21 +37,6 @@ def executable(path):
     return path.is_file() and os.access(path, os.X_OK)
 
 
-def read_file(path, limit=1024 * 1024):
-    # Project manifests can be symlinks, pipes or oversized files. Never follow
-    # them, block on a writer, or include parser diagnostics in the report.
-    if not stat.S_ISREG(path.lstat().st_mode):
-        raise ValueError
-    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
-    with os.fdopen(fd, 'rb') as stream:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise ValueError
-        data = stream.read(limit + 1)
-    if len(data) > limit:
-        raise ValueError
-    return data.decode('utf-8')
-
-
 def properties(unit, *keys):
     output = run('/usr/bin/systemctl', '--user', 'show', '--property=' + ','.join(keys),
                  *([unit] if unit else []))
@@ -60,6 +46,7 @@ def properties(unit, *keys):
 class Report:
     def __init__(self):
         self.errors = self.warnings = 0
+        self.node_version = ''
 
     def section(self, label, probe, *args):
         try:
@@ -98,7 +85,10 @@ def host_checks(report, home):
             break
     report.check(safe, 'Sandbox state parents', 'check ownership, links and 0700 mode under ~/.local/state/sandbox')
     report.check(sys.version_info >= (3, 11), 'Python', 'install Python 3.11+', detail=sys.version.split()[0])
+    report.check(hasattr(os, 'unshare') and hasattr(os, 'setns'), 'Network namespace support',
+                 'install Python 3.12+ for Networked panes and npm prefetch')
     for tool, flag in [('bwrap', '--version'), ('git', '--version'), ('jq', '--version'),
+                       ('ip', '-V'), ('nft', '--version'), ('slirp4netns', '--version'),
                        ('tmux', '-V'), ('zsh', '--version'), ('script', '--version'), ('findmnt', '--version')]:
         installed = version(run('/usr/bin/' + tool, flag))
         report.check(installed, tool, f'install or repair /usr/bin/{tool}', detail=installed)
@@ -124,13 +114,22 @@ def isolation(report, home):
                 '--proc', '/proc', '--dev', '/dev', '--symlink', 'usr/lib', '/lib', '--symlink', 'usr/lib64', '/lib64']
         ok = run(*args, '--', '/usr/bin/true', pass_fds=(fd,)) is not None
         report.check(ok, 'User namespaces and seccomp', 'check Bubblewrap, user namespace policy and libseccomp')
-        node = home / '.local/bin/node'
-        if ok and executable(node):
-            # The first bwrap consumed the filter. Run only the configured Node
-            # binary, inside a fresh namespace without a project or user home.
-            os.lseek(fd, 0, os.SEEK_SET)
-            output = run(*args, '--ro-bind', str(node.resolve()), '/node', '--', '/node', '--version', pass_fds=(fd,))
-            report.check(version(output), 'Node runtime', 'repair ~/.local/bin/node and its shared libraries', detail=version(output))
+        if ok:
+            # Never execute a redirected binary, even in the diagnostic sandbox.
+            try:
+                tools = Toolchains(home)
+                node = tools.pin(tools.node())
+            except (ValueError, OSError):
+                return  # runtimes() reports the invalid installation
+            try:
+                os.lseek(fd, 0, os.SEEK_SET)
+                output = run(*args, '--ro-bind-fd', str(node), '/node', '--', '/node', '--version', pass_fds=(fd, node))
+            finally:
+                os.close(node)
+            actual = version(output)
+            if re.fullmatch(VERSION, actual):
+                report.node_version = actual
+            report.check(report.node_version, 'Node runtime', 'repair ~/.local/bin/node and its shared libraries', detail=actual)
     finally:
         os.close(fd)
 
@@ -171,7 +170,8 @@ def installation(report, home):
     packages = {
         'bin': ['.local/scripts/sandbox', '.local/scripts/zipline', '.local/lib/zipline/status.py',
                 '.local/lib/zipline/pi.zsh', '.local/lib/sandbox/policy.py', '.local/lib/sandbox/forward.py',
-                '.local/lib/sandbox/clipboard.py', '.local/lib/sandbox/npm-prefetch.mjs',
+                '.local/lib/sandbox/toolchains.py',
+                '.local/lib/sandbox/clipboard.py', '.local/lib/sandbox/npm-prefetch.mjs', '.local/lib/sandbox/egress.py',
                 '.local/lib/sandbox/workspace.lua', '.local/lib/sandbox/workspace.zsh']
                + ['.local/lib/zipline/' + name + '.sh' for name in
                   ('context', 'core', 'git', 'github', 'sandbox-agent', 'sync', 'tmux', 'ui', 'workspace', 'worktree')],
@@ -188,9 +188,12 @@ def installation(report, home):
     updater = home / '.local/scripts/pi-update'
     report.check(executable(updater) and updater.resolve() == REPO / 'bin/.local/scripts/pi-update',
                  'Pi updater', 'restow the bin package', optional=True)
-    editor = ((executable(Path('/usr/local/bin/nvim')) and Path('/usr/local/share/nvim/runtime').is_dir())
-              or executable(Path('/usr/bin/nvim')))
-    report.check(editor, 'Neovim', 'install Neovim with its matching runtime, or configure Vim', optional=True)
+    try:
+        editor = Toolchains(home).neovim() or executable(Path('/usr/bin/nvim'))
+    except (ValueError, OSError):
+        report.check(False, 'Neovim', 'repair the local binary, runtime and parser paths under /usr/local')
+    else:
+        report.check(editor, 'Neovim', 'install Neovim with its matching runtime, or configure Vim', optional=True)
     for label, paths in [('Neovim plugins', ['.local/share/nvim/lazy/lazy.nvim', '.local/share/nvim/mason']),
                          ('Zsh profile', ['.oh-my-zsh/oh-my-zsh.sh', '.p10k.zsh', '.oh-my-zsh/plugins/zsh-autosuggestions',
                                           '.oh-my-zsh/custom/themes/powerlevel10k', '.cache/gitstatus/gitstatusd-linux-x86_64'])]:
@@ -244,6 +247,47 @@ def sdk_versions(report, home):
     report.check(pin == release, 'Extension SDK target', f'{pin}; run pi-update --sync', optional=True, detail=pin)
 
 
+def project_node(report, project, manifest):
+    # Compare against the actual isolated Node, not the shell's PATH. Do not
+    # execute nvm, npm or version parsers supplied by the project.
+    actual = report.node_version
+    if not actual:
+        return
+    engines = manifest.get('engines')
+    requirement = engines.get('node') if isinstance(engines, dict) else None
+    if requirement is not None:
+        match = re.fullmatch(r'(\^|>=|=)?\s*v?(' + VERSION + ')', requirement.strip()) if isinstance(requirement, str) else None
+        if not match:
+            report.check(False, 'Project Node engine', 'check unsupported engines.node range manually', optional=True)
+        else:
+            operator, required = match.groups()
+            current = tuple(map(int, actual.split('.')))
+            minimum = tuple(map(int, required.split('.')))
+            if operator == '^':
+                # A caret locks the first nonzero component, including 0.x.
+                prefix = 1 if minimum[0] else 2 if minimum[1] else 3
+                compatible = current >= minimum and current[:prefix] == minimum[:prefix]
+            elif operator == '>=':
+                compatible = current >= minimum
+            else:
+                compatible = current == minimum
+            expected = (operator or '') + required
+            report.check(compatible, 'Project Node engine',
+                         f'requires {expected}, sandbox has {actual}; select a compatible host-managed Node runtime',
+                         detail=f'{actual} satisfies {expected}')
+    nvmrc = project / '.nvmrc'
+    if os.path.lexists(nvmrc):
+        try:
+            pin = read_file(nvmrc, 128).strip().removeprefix('v')
+        except (OSError, ValueError):
+            pin = ''
+        if re.fullmatch(VERSION, pin):
+            report.check(pin == actual, 'Project .nvmrc', f'prefers {pin}, sandbox has {actual}',
+                         optional=True, detail=pin)
+        else:
+            report.check(False, 'Project .nvmrc', 'expected a regular file with an exact Node version', optional=True)
+
+
 def runtimes(report, home, project):
     install = home / '.pi/agent/install'
     try:
@@ -256,31 +300,32 @@ def runtimes(report, home, project):
     report.check(re.fullmatch(VERSION, release) and root.resolve() == root and executable(cli)
                  and cli.resolve().is_relative_to(root) and sdk.is_file() and sdk.resolve().is_relative_to(root),
                  'Managed Pi CLI and SDK', 'repair ~/.pi/agent/install and its current release', detail=release)
-    report.check(executable(home / '.local/bin/node'), 'Node path', 'install ~/.local/bin/node')
-    modules = home / '.local/lib/node_modules'
+    tools = Toolchains(home)
     try:
-        npm = json.loads(read_file(modules / 'npm/package.json'))['version']
-    except (ValueError, OSError, KeyError, TypeError, RecursionError):
+        node = tools.node()
+    except (ValueError, OSError):
+        node = None
+    report.check(node, 'Node path', 'restore a physical executable at ~/.local/bin/node')
+    try:
+        _, npm = tools.npm()
+    except (ValueError, OSError):
         npm = ''
-    report.check(isinstance(npm, str) and re.fullmatch(VERSION, npm)
-                 and all((modules / 'npm/bin' / name).is_file() for name in ('npm-cli.js', 'npx-cli.js')),
-                 'npm and npx', 'restore ~/.local/lib/node_modules/npm', detail=npm)
-    dist = modules / 'corepack/dist'
-    cache = home / '.cache/node/corepack/v1/pnpm'
-    pins = set()
-    if (dist / 'pnpm.js').is_file() and cache.is_dir():
-        report.check(dist.resolve() == dist and cache.resolve() == cache, 'Corepack paths',
-                     'restore physical Corepack runtime and cache directories, not symlinks')
-        pins = {p.name for p in cache.iterdir() if re.fullmatch(VERSION, p.name) and not p.is_symlink()
-                and (p / '.corepack').is_file() and any((p / 'bin' / f'pnpm.{ext}').is_file() for ext in ('cjs', 'mjs'))}
+    report.check(npm, 'npm and npx', 'restore the npm manifest, library and executable CLIs under ~/.local/lib/node_modules/npm', detail=npm)
+    try:
+        _, pins, _ = tools.pnpm()
+    except (ValueError, OSError):
+        pins = {}
+        report.check(False, 'Corepack paths', 'repair Corepack shims, cache metadata and pnpm/pnpx entry points')
     report.check(pins, 'Corepack pnpm cache', 'install Corepack and cache required pnpm releases on the host',
                  optional=True, detail=', '.join(sorted(pins)))
     if project is not None:
         try:
-            pin = json.loads(read_file(project / 'package.json')).get('packageManager')
+            manifest = json.loads(read_file(project / 'package.json'))
+            pin = manifest.get('packageManager')
         except (ValueError, OSError, AttributeError, RecursionError):
             report.check(False, 'Project manifest', 'provide a regular package.json containing valid JSON (max 1 MiB)')
             return
+        project_node(report, project, manifest)
         match = re.fullmatch(r'(npm|pnpm)@(' + VERSION + r')(?:\+sha[0-9]+\.[a-fA-F0-9]+)?', pin) if isinstance(pin, str) else None
         if not match:
             report.check(False, 'Project package manager', 'no supported exact npm or pnpm pin to verify', optional=True)

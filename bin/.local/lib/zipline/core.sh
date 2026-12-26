@@ -50,7 +50,7 @@ validate_session_config() {
         [[ $ZIPLINE_AGENT =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.+-]*$ ]] || die 'sandbox agent must be a single executable name'
     fi
     if [[ -n $ZIPLINE_SANDBOX_FORWARD ]]; then
-        [[ $ZIPLINE_SANDBOX == workspace && $ZIPLINE_SANDBOX_NETWORK == none ]] || die 'port forwarding requires an offline workspace'
+        [[ $ZIPLINE_SANDBOX == workspace ]] || die 'port forwarding requires a sandboxed workspace'
         [[ $ZIPLINE_SANDBOX_FORWARD =~ ^[1-9][0-9]{3,4}$ ]] || die 'invalid workspace port'
         (( ZIPLINE_SANDBOX_FORWARD >= 1024 && ZIPLINE_SANDBOX_FORWARD <= 65535 )) || die 'invalid workspace port'
     fi

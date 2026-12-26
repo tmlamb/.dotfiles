@@ -7,10 +7,10 @@
 Run `zipline` or `zl` for the initial workspace picker. On a session row, the footer shows that session’s mode and **Tab** does nothing. On a directory row, **Tab** cycles the new-session mode without clearing the search or moving the selection:
 
 1. **Restricted** (green, default): workspace sandbox, no host network.
-2. **Networked** (yellow): workspace sandbox with unrestricted host networking, including LAN and localhost.
+2. **Networked** (yellow): workspace sandbox with [filtered IPv4 internet access](#networked-mode).
 3. **Host** (red): unsandboxed. Use only for trusted projects.
 
-Each new picker starts Restricted, regardless of previous choices or the direct-command defaults below. Ordinary directories use the selected mode too, without requiring Git or switching to Host. The selected mode applies through the worktree and context submenus. Tab still selects multiple repositories in the context submenu. Port forwarding applies only to Restricted. Enter on an existing session row switches directly to that session in its displayed mode, regardless of Tab. Selecting a directory instead requests a launch and rejects a conflicting existing session. Save work and recreate the session to change its mode.
+Each new picker starts Restricted, regardless of previous choices or the direct-command defaults below. Ordinary directories use the selected mode too, without requiring Git or switching to Host. The selected mode applies through the worktree and context submenus. Tab still selects multiple repositories in the context submenu. Explicit shell port forwarding works in both sandbox modes. [Docker port forwarding](#docker-and-compose) is separate and works in both sandbox modes. Enter on an existing session row switches directly to that session in its displayed mode, regardless of Tab. Selecting a directory instead requests a launch and rejects a conflicting existing session. Save work and recreate the session to change its mode.
 
 **Changing network policy does not reset the workspace.** Restricted and Networked use the same live files. Worktree and context sessions also reuse the same per-scope state, including caches. Ordinary directory sessions use separate state for each network, file access and agent combination. A dependency or startup file modified while offline could run with network access later. Review changes and installed dependencies before switching. Recreating the tmux session alone does not clean that state.
 
@@ -20,7 +20,7 @@ For direct commands such as `zl worktree` or `zl ./path`, configure `~/.config/z
 ZIPLINE_AGENT=pi
 ZIPLINE_SANDBOX=workspace    # false (default), agent (or true), workspace
 ZIPLINE_SANDBOX_NETWORK=none # recommended; models still work via the broker
-# ZIPLINE_SANDBOX_FORWARD=3000  # optional: main shell only, offline mode
+# ZIPLINE_SANDBOX_FORWARD=3000  # optional: main shell only, either sandbox mode
 ```
 
 `agent` isolates automatic and manual Pi launches only. `workspace` additionally isolates the editor and interactive shells. Zipline itself, tmux and Git management remain trusted host programs. Only use trusted Zipline workspace metadata. The agent must be a single executable name available in the sandbox. Existing tmux sessions are **not** retrofitted; save work and recreate them to apply config or scope-selection changes. Use `respawn-pane` on a retained dead pane, or open a new window for another workspace shell. A failed launch never retries outside the sandbox.
@@ -29,7 +29,7 @@ ZIPLINE_SANDBOX_NETWORK=none # recommended; models still work via the broker
 - **Worktree, zero or multiple matching contexts:** access only to that worktree. Open a context explicitly to grant a wider scope.
 - **Exactly one match or explicit context:** start in the context directory with read-only `.zipline.json` and `AGENTS.md`, plus writable access to the listed worktrees. Recreate the Zipline session after membership changes. Removing a member cannot revoke an already running process's mounts.
 - **Git:** Zipline's `ROOT/.bare` + `ROOT/branch` layout with absolute gitfiles is required. Metadata is read-only. Use `git status`, `diff` and `log` inside; stage, commit and push from your host shell. Shared objects and refs expose repository history across branches, not sibling working files. Shared Git config, hooks and sibling indexes aren't mounted. Submodules and nonstandard layouts may not work.
-- **Login:** use `/login` in **host Pi** only. Sandboxed Pi connects to the broker automatically. Opening the same context from a member shares session state; changing the member set selects different state. Direct `sandbox` invocations print the state directory; its `repository` marker lists the granted paths. Interactive Zipline launches omit the routine checkout and state banner, not errors or forwarding notices. Returning to a previous set of paths reuses its state.
+- **Login:** use `/login` in **host Pi** only. Sandboxed Pi connects to the broker automatically. Opening the same context from a member shares session state; changing the member set selects different state. Direct `sandbox` invocations print the state directory; its `repository` marker lists the granted paths. Interactive Zipline launches omit the routine checkout and state banner, not errors or forwarding notices. Directory launches also omit the path banner when tmux displays the effective policy. The active pane shows `RO` for read-only access and `No agent` when Pi is disabled, for example `🔒 Restricted · RO · No agent`. Reload tmux with `prefix r` and reopen directory panes after upgrading. Direct commands retain their diagnostics. Returning to a previous set of paths reuses its state.
 - **Pi status:** install `stow --no-folding pi` and enable `focus-events on` in tmux. Relaunch the Zipline agent pane after updating; `/reload` alone can't add a mount. **○** means Pi is working. An unseen response or interactive prompt takes precedence (**●**). Focusing the Pi pane clears only the filled dot. Zipline gives each sandboxed Pi pane a private FIFO at `/run/agent/zipline-unread`. A host listener accepts only working (`2`), unread (`1`), and idle (`0`) bytes for that pane. Any process in the sandbox can change its own indicator, but the channel accepts no commands or targets. The tmux socket stays on the host.
 
 ### Ordinary directory checks
@@ -86,18 +86,50 @@ Use `stow --no-folding bin tmux pi-broker` and reload the tmux configuration (`p
 - **Copy:** `prefix [` then `v`, select, `y` uses tmux's own buffer and terminal clipboard support (Ghostty). No `xclip` needed. In the dedicated Neovim pane, `<leader>y` and `<leader>Y` use a private write-only bridge to host `wl-copy` when Wayland is available. It accepts nonempty UTF-8 text up to 1 MiB. **Any process in the original editor pane, including shell commands after `:q`, can overwrite the clipboard.** Check pasted commands before executing them. Ordinary shell panes, new windows and splits do not receive the bridge; use tmux copy mode there.
 - **Paste:** use Ghostty `Ctrl+Shift+V` for text in the shell, Pi or Neovim (insert mode), or `prefix ]` for the tmux buffer. `"+p` cannot read host clipboard data. No Wayland socket or general application OSC 52 permission is granted. Image paste is not covered.
 
+### Networked mode
+
+Use Networked to install dependencies, pull Docker images or contact public services. **Any process in a Networked pane can upload what it can read.** This includes install scripts, editor plugins and Pi tools. Keep secrets outside the checkout. Use Restricted when internet access is unnecessary.
+
+- `--network host` and `ZIPLINE_SANDBOX_NETWORK=host` retain their old spelling for compatibility. They now select filtered internet, **not** the workstation network namespace. Host mode remains unsandboxed.
+- Each pane has its own loopback, abstract Unix sockets and network interfaces. The session's Docker engine has its own separate network. Binding `0.0.0.0` does not publish a workstation listener. Use `--workspace --forward 3000` for a shell server or **prefix F** for a Docker port.
+- The private gateway allows outbound IPv4 TCP and UDP, including DNS through `10.0.2.3:53` via the host resolver. No IPv6 internet, raw IP or ICMP forwarding. Private, loopback, carrier NAT, link-local and reserved destinations are blocked. The gateway also blocks non-default IPv4 routes present at startup, including local addresses and connected subnets. Specific VPN routes can therefore block public destinations too.
+- **Restart after changing networks or VPNs.** Routes are snapshotted per pane and at Docker activation. Newly assigned public addresses, public endpoints reached via a default route, proxies, NAT reflection and externally exposed services are not reliably distinguishable from the internet. DNS queries may reach private resolvers. This is not a guarantee against indirect access or data disclosure.
+- Requires Python 3.12+, `iproute2`, `nftables`, `slirp4netns`, working TUN and kernel namespace support. No root service, workstation firewall change or login daemon. Startup failure does not fall back to host networking. If a pane loses its network helper, reopen the pane. Docker helper failure ends the engine.
+
+**Upgrade:** restow `bin`, check `sandbox doctor` and recreate old Networked sessions after saving data. Old panes retain their original networking. New shells refuse incompatible Docker leases rather than silently sharing an unfiltered engine.
+
+### Docker and Compose
+
+A system Docker CLI and Compose plugin can run client-only commands such as `docker compose version` and `docker compose config --quiet` inside the workspace. This does **not** grant a Docker engine. Neither Restricted nor Networked mounts the workstation daemon socket or imports the host Docker configuration. Do not bind the host socket, even read-only: that does not make Docker API operations read-only. Networked mode still allows direct connections to reachable network services.
+
+**Automatic in regular Zipline shells** for a single registered sandboxed worktree without a context, once the optional tools are installed. No shortcut or confirmation is needed. Pi, editors, directories, contexts, linked tmux windows and standalone sandbox commands do not receive the socket. Host sessions are unchanged. Rootless Docker shares the workstation kernel; this is not VM isolation.
+
+1. After deploying the matching dotfiles, preview `ansible-playbook local.yml --tags sandbox_docker --check` in `~/ansible`. To install the optional packages use `ansible-playbook local.yml --tags sandbox_docker -K`. This tag does not enable a service or grant access to workstation Docker. It expects existing subordinate UID and GID allocations of at least 65,536 each. Networked engines also require working TUN. Reload tmux with **prefix r**.
+2. Open a fresh workspace. The shell inherits the workspace network choice. Restricted engines are offline, so use local build inputs or `docker load`; a new engine has no image cache. Networked applies the same filtered internet policy to pulls, builds and containers. There is no automatic forwarding of Compose ports to the workstation.
+3. Treat the **live checkout as writable by the engine**. Docker uses the workspace's project mounts at their original paths, including read-only Git metadata. No input list or refresh step is needed. Compose bind mounts see live files; use `:ro` for a particular container's read-only inputs. Writes go straight to disk and may have mapped subordinate ownership. Keep secrets and host sockets out of the worktree: hidden files, hard links and Unix sockets placed there are shared too. `.dockerignore` filters build context, not bind mounts.
+4. Run `docker info` or an ordinary Compose command. `· Docker` denotes socket access, not a running daemon. Only a lightweight supervisor and waiting tmux client start with the first shell. The first socket connection starts the engine, even if made by a background tool. Shells share one engine per session; any process in those shells can administer it. Other panes can still influence commands by editing shared files.
+
+**Open a Docker service in your browser:** after starting Compose, press **prefix F** in that Zipline session, enter the published TCP port (for example `3000`), then visit `http://127.0.0.1:3000`. For `3000:8080`, enter `3000`, not `8080`. Reload tmux with **prefix r** first. Engines started before forwarding support need a fresh session; save any needed data before closing them.
+
+- A dedicated tmux window forwards one unused workstation port (1024-65535) to the same port on the engine's loopback interface. Any local client can connect. This grants the port, not a specific container: a replacement service on that port is reachable too.
+- Switch windows to keep working. **Ctrl-C** in the forwarding window revokes access and disconnects clients without stopping Docker. Detaching keeps the grant; the window counts toward session lifetime. Losing the session, engine or bridge closes the forward. No automatic reconnection.
+
+**Changing workspace access:** save any Docker data you need, close the session and open a new one in the desired mode. On newly created sessions, changing the saved Zipline scope or removing the workspace marker with tmux `set-option` stops the engine, including active clients and forwards. Restoring the old value does not restore the lease. This is a lifecycle safeguard, not protection against a host user who can disable hooks. A session-local `after-set-option` hook shadows the global safeguard and prevents Docker startup.
+
+**Disposable data:** the temporary Docker store uses RAM and potentially swap as needed, up to a quarter of physical RAM rounded up to GiB (maximum 16 GiB). It is not preallocated. After activation the engine stays running across detach and shell closure. Closing the workspace, losing the tmux server or losing a required helper destroys images, containers and volumes. Save any needed data first. Checkout edits survive. Recreate workspaces using the old 512 MiB profile. After a crash open a new shell; existing panes do not reconnect automatically. See [Phase 5B](sandbox-plan.md#phase-5b---isolated-docker-and-compose) for coverage and remaining limits.
+
 ### Offline dependencies and development servers
 
 **pnpm:** Pi and workspace tools inherit the Corepack pnpm shims and cached stable releases under `~/.cache/node/corepack/v1/pnpm` read-only. Corepack selects the project's pinned version inside Bubblewrap. Install missing versions on the trusted host first, then open a new pane. The sandbox has its own package store. `pnpm install --offline` needs the dependencies already present there; `--prefetch-npm` does not support `pnpm-lock.yaml`. Installing the CLI does not grant registry access.
 
-From a **host** terminal in the project, run `sandbox --prefetch-npm`. This opt-in downloader shares host networking in a separate sandbox with **only** the lockfile, workspace cache and runtimes, not the live project, user profile or Pi. It reads `package-lock.json` v2/v3, only requests public HTTPS npm registry tarballs, rejects redirects and checks SHA-512 integrity. Review the lockfile first: package names are sent to the registry. No lifecycle scripts run during prefetch. Then use `npm ci --offline` in the workspace shell. Private registries, Git dependencies and packages that fetch binaries during installation need a different workflow. For a multi-repo context select the same grants, e.g. from a member root:
+From a **host** terminal in the project, run `sandbox --prefetch-npm`. This opt-in downloader uses the filtered gateway in a separate sandbox with **only** the lockfile, workspace cache and runtimes, not the live project, user profile or Pi. It reads `package-lock.json` v2/v3, only requests public HTTPS npm registry tarballs, rejects redirects and checks SHA-512 integrity. Review the lockfile first: package names are sent to the registry. No lifecycle scripts run during prefetch. Then use `npm ci --offline` in the workspace shell. Private registries, Git dependencies and packages that fetch binaries during installation need a different workflow. For a multi-repo context select the same grants, e.g. from a member root:
 
 ```sh
 sandbox --context "$HOME/workspaces/pair" --worktree "$HOME/workspaces/api/topic" \
   --worktree "$HOME/workspaces/web/topic" --keep-cwd --prefetch-npm
 ```
 
-Each offline pane has its own loopback namespace. `ZIPLINE_SANDBOX_FORWARD=3000` explicitly exposes **only** the primary shell's `127.0.0.1:3000` on the same host loopback port. Run your server there, then open `http://127.0.0.1:3000` on the host. Other panes and LAN hosts do not get the listener. Any local client, including a browser, can reach the forwarded service; treat its content as untrusted. The bridge closes with the pane. Ports must be 1024–65535 and unused. A direct alternative is `sandbox --workspace --forward 3000 npm run dev`. Avoid `--network host`: it shares all host networking and cannot be combined with forwarding.
+Each sandboxed pane has its own loopback namespace. `ZIPLINE_SANDBOX_FORWARD=3000` explicitly exposes **only** the primary shell's `127.0.0.1:3000` on the same host loopback port. Run your server there, then open `http://127.0.0.1:3000` on the host. Other panes and LAN hosts do not get the listener. Any local client, including a browser, can reach the forwarded service; treat its content as untrusted. The bridge closes with the pane. Ports must be 1024–65535 and unused. A direct alternative is `sandbox --workspace --forward 3000 npm run dev`. Add `--network host` if the server also needs filtered internet access.
 
 ### Manual Pi from the shell window (agent-only mode)
 
@@ -148,14 +180,18 @@ Review `git diff -- pi/package.json pi/package-lock.json` and any obsolete versi
 
 ```sh
 sandbox doctor                     # host only, from any directory
-sandbox doctor --project .         # also check package.json's packageManager pin
+sandbox doctor --project .         # check Node requirements and package-manager pin
 ```
 
 Run this after installation or an upgrade. It reports **FAIL** for missing prerequisites of the full Zipline and Pi setup, **WARN** for optional profiles and unavailable optional checks, and **PASS** with versions where available. Exit status is `0` with no failures (including warnings), `1` with failures, and `2` for invalid usage. A broker failure affects Pi, not broker-free shells.
 
 The command uses a clean environment, checks the merged `/usr` layout, state parents, Stow targets, tool features and installed runtimes, and runs a minimal Bubblewrap probe with the launcher's seccomp filter. Node's version is queried inside isolation. It inspects the user manager's delegated cgroup v2 controllers, unit state and socket ownership and mode. It does **not** connect to the broker, activate services, create per-project state, change configuration or run project commands. It doesn't prove effective scope limits or live inference. Use `bash tests/verify-sandbox.sh` for launch-time checks.
 
-Only `--project DIR` reads project metadata. It accepts a regular, non-symlink `package.json` up to 1 MiB. Exact npm and pnpm versions are compared with the installed npm and cached Corepack pnpm releases. An unavailable pin fails; an absent or unsupported pin warns. This checks the package manager, not the contents of a project's dependency cache. No packages are installed or downloaded.
+Only `--project DIR` reads project metadata. Run it from a host terminal and point it at the workspace root. It reads a regular, non-symlink `package.json` up to 1 MiB and optionally a regular `.nvmrc` up to 128 bytes. It never sources these files or runs the project's package manager.
+
+- `engines.node`: compares exact versions, `^x.y.z` and `>=x.y.z` with the Node runtime probed inside Bubblewrap, not the host shell's `node`. An incompatible requirement fails the preflight. Other ranges warn for manual review.
+- `.nvmrc`: an exact preference such as `v24.22.0` differing from the available patch release warns, even if the engine range is satisfied. The launcher does not automatically switch Node versions.
+- `packageManager`: compares exact npm and pnpm versions with installed npm and cached Corepack pnpm releases. An unavailable pin fails; an absent or unsupported pin warns. A cached CLI does not establish that the dependency store is ready. No packages are installed or downloaded.
 
 ## Setup
 
@@ -178,12 +214,26 @@ Put `~/.local/scripts` on `PATH`. This first version targets this machine's Arch
 - Pi: `~/.pi/agent/install/current-version` and `releases/<version>` beneath the same install directory
 - Node: `~/.local/bin/node`
 - npm and npx: `~/.local/lib/node_modules/npm`
+- Optional Corepack: `~/.local/lib/node_modules/corepack` and cached pnpm releases under `~/.cache/node/corepack/v1/pnpm`
+- Optional local Neovim: `/usr/local/bin/nvim`, `/usr/local/share/nvim/runtime` and `/usr/local/lib/nvim/parser` when present
+
+After a host upgrade, run `sandbox doctor` and open a new pane. No launcher edit is needed for a version change at the same approved location. Use physical, user-owned paths below home and system-owned paths below `/usr/local`. Keep these paths and checked entry points free of symlinks, group/other write permissions and extra mounts. A broken completed pnpm cache entry can block launch even if the current project uses a different version. Repair or reinstall it on the trusted host. The launcher pins read-only mount sources, not every file in an installation. Keep host installations trusted and avoid updating them during use.
 
 Launching a workload requires those runtimes, Python 3.11+, libseccomp, systemd-run with `--expand-environment=no`, a running systemd user manager and delegated cgroup v2 CPU, memory and pids controllers. Update them outside the sandbox. Interactive Pi and Bash use Python 3 inside the sandbox to relay terminal size changes across `--new-session`. A bare interactive `sandbox bash` also uses util-linux `script` for a private controlling terminal, so Ctrl-C interrupts the foreground job without killing the pane. No terminal transcript is saved.
 
 ### Verification
 
-Run `bash tests/verify-sandbox.sh` from the dotfiles root. Install the `pi` Stow package for the notification tests and the development dependencies in `pi/` for type checking. The suite also requires curl, GNU Stow, tar, diffutils (`cmp`), libcap (`capsh`), systemd-analyze, ShellCheck, jq, tmux, Git, Python 3, Zsh, Neovim, ripgrep, the configured personal profiles (including Mason gopls and typescript-language-server), `wl-clipboard` and Sway. Clipboard tests use a separate headless compositor. It uses disposable checkouts, private tmux servers, a loopback listener and a fake broker, not the live model account. It also checks the systemd unit files and runs the real installer against a synthetic second home with fake runtimes. Package transactions are tested with stand-ins for pacman and sudo, not by installing system packages. This catches broken nested profile links without mounting the whole dotfiles tree. See the [phase plan](sandbox-plan.md) for pending manual checks and Phase 4C hardening.
+From the dotfiles root, choose one of these commands:
+
+```bash
+bash tests/verify-sandbox.sh --portable  # shell checks, fixtures, extension tests and broker pressure
+bash tests/verify-sandbox.sh --host      # only installed-host checks
+bash tests/verify-sandbox.sh             # both groups, required for an upgrade or release
+```
+
+**Portable:** use an unprivileged disposable Linux runner with Bash, Zsh, ShellCheck, Git, GNU coreutils, sed, patch, Python 3.11+, Node 24 and npm. Install locked test dependencies with `npm --prefix pi ci --ignore-scripts --no-audit --no-fund` first (add `--offline` with a populated cache). The checks use a temporary home and a local Unix socket. They don't need Stow links, a Pi account, systemd, tmux, desktop access, Bubblewrap or provider access. They run checkout code: the temporary home is not a sandbox. Never run untrusted PRs on a personal runner or provide credentials. A portable pass does not establish host isolation.
+
+**Installed host:** use a trusted checkout with the `pi` Stow package for the notification tests. The suite also requires curl, GNU Stow, tar, diffutils (`cmp`), libcap (`capsh`), systemd-analyze, ShellCheck, jq, tmux, Git, Python 3, Zsh, Neovim, ripgrep, the configured personal profiles (including Mason gopls and typescript-language-server), `wl-clipboard` and Sway. Clipboard tests use a separate headless compositor. It uses disposable checkouts, private tmux servers, a loopback listener and a fake broker, not the live model account. It also checks the systemd unit files and runs the real installer against a synthetic second home with fake runtimes. Package transactions are tested with stand-ins for pacman and sudo, not by installing system packages. This catches broken nested profile links without mounting the whole dotfiles tree. See the [phase plan](sandbox-plan.md) for pending manual checks and Phase 4C hardening.
 
 If namespaces are denied, check the host's Bubblewrap/user namespace policy; don't run as root. Unexpected mounts under `/usr`, the checkout, state or runtime directories can block startup by design.
 
@@ -191,7 +241,7 @@ If namespaces are denied, check the host's Bubblewrap/user namespace policy; don
 
 `bash tests/verify-sandbox.sh` runs a shared probe (`tests/permission-matrix.py`) inside the following workloads. These are test expectations, not additional runtime enforcement.
 
-| Workload under test | Project access | Persistent writable state besides checkout | Host networking | Host endpoints under `/run/agent` |
+| Workload under test | Project access | Persistent writable state besides checkout | Filtered internet | Host endpoints under `/run/agent` |
 | --- | --- | --- | --- | --- |
 | Restricted Pi tool | Live checkout | Pi home, cache and agent data | No | Fake broker; unread FIFO only when enabled |
 | Networked Pi tool | Same checkout | Same Pi state | Yes | Private fake broker |
@@ -208,7 +258,7 @@ If namespaces are denied, check the host's Bubblewrap/user namespace policy; don
 
 The editor cases use headless Wayland. Neovim's local RPC socket lives in the private runtime directory; it isn't a host grant. The probe compares host and child namespace identities, capability sets, no-new-privileges, seccomp mode, environment canaries, mount destinations and state markers. It checks writable mounts individually and allows variable read-only leaves under approved profile prefixes. The initial Python payload and child probes reject open descriptors above standard I/O. A negative control checks that the probe notices deliberately inherited descriptors. This does not inspect every file inside a permitted directory or audit what flows through standard I/O.
 
-The Networked Pi turn uses an isolated fake provider and verifies the host network namespace without contacting an external service. For ordinary directories the suite changes access, networking and agent permissions one at a time and checks that home and cache markers do not cross policies. The npm fixture corrupts a cached tarball, expects offline installation to fail, then removes the bad content and verifies recovery after a fresh, integrity-checked refill.
+The Networked Pi turn uses an isolated fake provider and verifies a separate namespace and filtered uplink without contacting an external service. For ordinary directories the suite changes access, networking and agent permissions one at a time and checks that home and cache markers do not cross policies. The npm fixture corrupts a cached tarball, expects offline installation to fail, then removes the bad content and verifies recovery after a fresh, integrity-checked refill.
 
 The prefetch test instruments a temporary copy of the fixed helper with an empty lockfile. A negative control deliberately adds a read-only mount of an empty fixture file and requires the specific audit failure. No test command override is available in the installed launcher. Review any new grant before changing the expected matrix, including after system upgrades.
 
@@ -244,7 +294,7 @@ Moving a checkout creates fresh state; reusing its path **reuses the previous cr
 - Working files are writable, including ignored files and secrets. Standalone checkouts grant writable `.git` and hooks unless using `--workspace`, unlike Zipline's linked worktrees. Existing hard links, sockets or tools that run changed files outside the sandbox can cross this boundary. Review changes before running anything on the host. Project-local Pi extensions and npm scripts can read the project's persisted credentials, even offline.
 - `/usr` is visible read-only except for a masked `/usr/local`. The Pi release, Node and npm are read-only. The sandbox uses synthetic `/etc` files, private `/tmp` and `/run`, a PID namespace and a minimal `/dev`. Online mode additionally shares resolver configuration and CA certificates.
 - **Every process in a broker-enabled sandbox can consume your provider quota and send data via inference**, even with `--network none`. No per-client budget is enforced. Credentials stay on the host; the broker sees the transcript. Do not expose this socket to untrusted accounts or the network.
-- `--network host` is **unfiltered host networking**, including localhost, LAN services and internet access. It is not limited to the model provider. No SSH agent, browser or desktop sockets are intentionally passed through.
+- [Networked mode](#networked-mode) allows general internet traffic, not just the model provider. No SSH agent, browser or desktop sockets are intentionally passed through.
 - This assumes a trusted host, runtime, terminal and stable mount paths during setup. It shares the host kernel, standard streams and resources. It is not a VM or a boundary for hostile builds.
 
 See [the phased plan](sandbox-plan.md) for remaining verification and later capabilities.

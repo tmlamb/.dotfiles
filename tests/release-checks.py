@@ -1,4 +1,5 @@
 """Offline checks for a trusted dotfiles index and local history, independent of runtime tests."""
+import argparse
 import json
 import os
 from pathlib import Path
@@ -61,18 +62,21 @@ def leaks(_root):
 def static(root):
     # Use blobs directly, not checkout filters, untracked files or symlink targets.
     sources = root / 'sources'
+    updater = 'bin/.local/scripts/pi-update'
     files = git('ls-files', '-z', '--', 'bin/.local/lib', 'pi-broker/.local/lib',
-                'pi/.pi/agent/extensions/zipline.ts').decode().split('\0')
-    selected = [name for name in files if name.endswith(('.py', '.mjs', '.ts'))]
-    if not selected:
-        raise ValueError('no staged sources')
+                'pi/.pi/agent/extensions', updater).decode().split('\0')
+    selected = [name for name in files if name.endswith(('.py', '.js', '.mjs', '.ts')) or name == updater]
+    required = {updater, 'pi/.pi/agent/extensions/zipline.ts', 'bin/.local/lib/sandbox/toolchains.py'}
+    if not required.issubset(selected):
+        raise ValueError('missing indexed updater, Zipline extension or toolchain helper')
     for name in selected:
-        dest = sources / name
+        # Give the extensionless updater a language suffix in the private copy.
+        dest = sources / (name + '.py' if name == updater else name)
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(git('cat-file', 'blob', ':' + name))
     control = root / 'control'
     control.mkdir()
-    (control / 'example.py').write_text('import subprocess\nsubprocess.run("echo fixture", shell=True)\n')
+    (control / 'example.py').write_text('import subprocess as sp\nsp.run("echo fixture", shell=True)\n')
     (control / 'example.ts').write_text('import child_process from "child_process"; child_process.exec("echo fixture");\n')
     for folder in (control, sources):
         result = scan([SEMGREP / 'bin/semgrep', 'scan', '--metrics=off', '--disable-version-check',
@@ -111,7 +115,25 @@ def osv(lock, database):
     return len(packages), len(affected)
 
 
-def advisories(root):
+def managed_lock(home):
+    # Load only the selected official installation's lockfile, not its CLI,
+    # account files or the entire install tree. Reject redirected paths.
+    sys.path.insert(0, str(ROOT / 'bin/.local/lib/sandbox'))
+    from doctor import SDK, managed_version, read_file
+    install = home / '.pi/agent/install'
+    if install.resolve(strict=True) != install:
+        raise ValueError('unexpected managed Pi installation link')
+    release = managed_version(home)
+    lock = install / 'releases' / release / 'package-lock.json'
+    if lock.resolve(strict=True) != lock:
+        raise ValueError('unexpected managed Pi lockfile link')
+    contents = read_file(lock)
+    if json.loads(contents)['packages']['node_modules/' + SDK]['version'] != release:
+        raise ValueError('managed Pi lockfile disagrees with selected release')
+    return release, contents
+
+
+def advisories(root, managed=False):
     # Verify detection with an invented package and a matching local OSV entry.
     lock = root / 'package-lock.json'
     lock.write_text(json.dumps({'name': 'test', 'lockfileVersion': 3,
@@ -128,24 +150,37 @@ def advisories(root):
     database = CACHE / 'osv-scalibr/npm/all.zip'
     if not database.is_file() or not 0 <= time.time() - database.stat().st_mtime <= 7 * 86400:
         raise ValueError('missing or stale offline npm database; see docs/sandbox-recovery.md')
-    lock.write_bytes(git('cat-file', 'blob', ':pi/package-lock.json'))
+    if managed:
+        version, contents = managed_lock(Path.home())
+        lock.write_text(contents)
+        label = 'managed Pi ' + version
+    else:
+        lock.write_bytes(git('cat-file', 'blob', ':pi/package-lock.json'))
+        label = 'indexed extension'
     total, affected = osv(lock, database)
     if affected:
-        print(f'REVIEW  OSV-Scanner: {affected} of {total} packages with advisories')
+        print(f'REVIEW  OSV-Scanner ({label}): {affected} of {total} packages with advisories')
         return False
-    print(f'PASS  OSV-Scanner: {total} packages')
+    print(f'PASS  OSV-Scanner ({label}): {total} packages')
     return True
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--managed-pi', action='store_true',
+                        help='only scan the selected managed Pi lockfile, independently of Git')
+    args = parser.parse_args()
     os.umask(0o077)
     ok = True
     with tempfile.TemporaryDirectory() as tmp:
-        for check in (leaks, static, advisories):
+        def runtime(root):
+            return advisories(root, managed=True)
+
+        for check in ((runtime,) if args.managed_pi else (leaks, static, advisories)):
             try:
                 if not check(Path(tmp)):
                     ok = False
-            except (OSError, sp.SubprocessError, ValueError, KeyError, TypeError) as exc:
+            except (OSError, sp.SubprocessError, ValueError, KeyError, TypeError, ImportError, RecursionError) as exc:
                 message = str(exc) if type(exc) is ValueError else 'check failed; raw diagnostics withheld'
                 print(f'BLOCKED  {check.__name__}: {message}')
                 ok = False

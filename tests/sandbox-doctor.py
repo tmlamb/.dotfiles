@@ -18,7 +18,7 @@ sys.path.insert(0, str(BIN / 'lib/sandbox'))
 import doctor
 
 
-class DoctorTest(unittest.TestCase):
+class DoctorFixture(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -35,6 +35,8 @@ class DoctorTest(unittest.TestCase):
         self.assertNotIn('PRIVATE_CANARY', output.getvalue())
         return report, output.getvalue()
 
+
+class InstalledDoctorTest(DoctorFixture):
     def test_entrypoint_is_read_only_and_ignores_project_code(self):
         # This intentionally incomplete, non-/home account must report blockers
         # without creating state, running hooks or inspecting account secrets.
@@ -59,6 +61,8 @@ class DoctorTest(unittest.TestCase):
             self.assertNotIn(str(self.home), result.stdout)
         self.assertEqual(before, set(self.home.rglob('*')))
 
+
+class DoctorTest(DoctorFixture):
     def test_pin_and_optional_cache(self):
         def file(name, data=''):
             path = self.home / name
@@ -72,26 +76,88 @@ class DoctorTest(unittest.TestCase):
         file(release + '/@earendil-works/pi-coding-agent/dist/index.js')
         file('.local/bin/node').chmod(0o700)
         modules = '.local/lib/node_modules/'
-        file(modules + 'npm/package.json', '{"version":"11.0.1"}')
+        file(modules + 'npm/package.json', '{"name":"npm","version":"11.0.1"}')
+        file(modules + 'npm/lib/cli.js')
         for tool in ('npm', 'npx'):
-            file(modules + 'npm/bin/' + tool + '-cli.js')
+            file(modules + 'npm/bin/' + tool + '-cli.js').chmod(0o700)
         report, _ = self.probe(doctor.runtimes, self.home, None)
         self.assertEqual((report.errors, report.warnings), (0, 1))
         self.manifest.write_text('{"packageManager":"pnpm@10.2.0+sha512.abc"}')
         report, output = self.probe(doctor.runtimes, self.home, self.project)
         self.assertIn('FAIL  Project pnpm 10.2.0', output)
-        file(modules + 'corepack/dist/pnpm.js')
+        file(modules + 'corepack/package.json', '{"name":"corepack","version":"0.36.0"}')
+        file(modules + 'corepack/dist/lib/corepack.cjs')
         cache = '.cache/node/corepack/v1/pnpm/10.2.0/'
-        file(cache + '.corepack')
-        file(cache + 'bin/pnpm.cjs')
+        file(cache + 'package.json', '{"name":"pnpm","version":"10.2.0"}')
+        file(cache + '.corepack', json.dumps({'locator': {'name': 'pnpm', 'reference': '10.2.0'},
+                                              'bin': {cli: f'./bin/{cli}.cjs' for cli in ('pnpm', 'pnpx')}}))
+        for cli in ('pnpm', 'pnpx'):
+            file(modules + 'corepack/dist/' + cli + '.js').chmod(0o700)
+            file(cache + 'bin/' + cli + '.cjs')
         report, _ = self.probe(doctor.runtimes, self.home, self.project)
         self.assertEqual((report.errors, report.warnings), (0, 0))
+        # The entry point Corepack actually selects must exist, including
+        # pnpx, even when the pnpm package manifest itself looks intact.
+        entry = self.home / cache / 'bin/pnpx.cjs'
+        entry.unlink()
+        entry.symlink_to('pnpm.cjs')
+        _, output = self.probe(doctor.runtimes, self.home, self.project)
+        self.assertIn('FAIL  Corepack paths', output)
+        self.assertIn('FAIL  Project pnpm 10.2.0', output)
+        entry.unlink()
+        entry.touch()
         self.manifest.write_text('{"packageManager":"npm@11.0.1"}')
         report, _ = self.probe(doctor.runtimes, self.home, self.project)
         self.assertEqual(report.errors, 0)
         self.manifest.write_text('{"packageManager":"PRIVATE_CANARY"}')
         report, _ = self.probe(doctor.runtimes, self.home, self.project)
         self.assertEqual(report.warnings, 1)
+
+    def test_runtime_grant_rejects_redirected_or_writable_node(self):
+        node = self.home / '.local/bin/node'
+        node.parent.mkdir(parents=True)
+        node.symlink_to('/usr/bin/true')
+        _, output = self.probe(doctor.runtimes, self.home, None)
+        self.assertIn('FAIL  Node path', output)
+        node.unlink()
+        node.touch(mode=0o700)
+        node.chmod(0o777)
+        with self.assertRaises(ValueError):
+            doctor.Toolchains(self.home).node()
+        node.chmod(0o755)
+        tools = doctor.Toolchains(self.home)
+        self.assertEqual(tools.node(), node)
+        replacement = node.with_suffix('.new')
+        replacement.write_bytes(b'new')
+        replacement.chmod(0o755)
+        replacement.replace(node)
+        with self.assertRaisesRegex(ValueError, 'changed tool source'):
+            tools.pin(node)
+        fd = tools.pin(tools.node())
+        try:
+            node.unlink()
+            node.write_bytes(b'later')
+            self.assertEqual(Path(f'/proc/self/fd/{fd}').read_bytes(), b'new')
+        finally:
+            os.close(fd)
+
+    def test_managed_release_scan_reads_only_selected_physical_lock(self):
+        managed_lock = runpy.run_path(str(Path(__file__).with_name('release-checks.py')))['managed_lock']
+        install = self.home / '.pi/agent/install'
+        lock = install / 'releases/1.2.3/package-lock.json'
+        lock.parent.mkdir(parents=True)
+        (install / 'current-version').write_text('1.2.3\n')
+        contents = json.dumps({'packages': {'node_modules/' + doctor.SDK: {'version': '1.2.3'}}})
+        lock.write_text(contents)
+        self.assertEqual(managed_lock(self.home), ('1.2.3', contents))
+        lock.write_text(contents.replace('1.2.3', '2.0.0'))
+        with self.assertRaisesRegex(ValueError, 'disagrees'):
+            managed_lock(self.home)
+        lock.unlink()
+        self.manifest.write_text(contents)
+        lock.symlink_to(self.manifest)
+        with self.assertRaisesRegex(ValueError, 'link'):
+            managed_lock(self.home)
 
     def test_sdk_drift_without_socket_activation(self):
         install = self.home / '.pi/agent/install'
@@ -110,6 +176,35 @@ class DoctorTest(unittest.TestCase):
             report, output = self.probe(doctor.sdk_versions, self.home)
             self.assertIn('Broker SDK (inactive)', output)
             self.assertEqual(report.warnings, 0)
+
+    def test_node_requirements_use_sandbox_version_and_never_run_project_code(self):
+        def check(engine, version='24.22.3'):
+            def probe(report):
+                report.node_version = version
+                doctor.project_node(report, self.project, {'engines': {'node': engine}})
+            return self.probe(probe)
+
+        for engine, errors in [('^22.21.1', 1), ('^24.22.0', 0), ('^24.23.0', 1),
+                               ('>=22.21.1', 0), ('v24.22.3', 0), ('24.22.0', 1)]:
+            with self.subTest(engine=engine):
+                report, _ = check(engine)
+                self.assertEqual((report.errors, report.warnings), (errors, 0))
+        self.assertEqual(check('^0.2.1', '0.3.0')[0].errors, 1)
+        self.assertEqual(check('^0.0.1', '0.0.2')[0].errors, 1)
+        pin = self.project / '.nvmrc'
+        pin.write_text('24.22.0\n')
+        report, output = check('^24.22.0')
+        self.assertEqual((report.errors, report.warnings), (0, 1))
+        self.assertIn('prefers 24.22.0', output)
+        pin.write_text('PRIVATE_CANARY $(touch executed)')
+        self.assertEqual(check('PRIVATE_CANARY')[0].warnings, 2)
+        pin.unlink()
+        pin.symlink_to(self.home / 'hidden')
+        self.assertEqual(check('^24.0.0')[0].warnings, 1)
+        pin.unlink()
+        os.mkfifo(pin)
+        self.assertEqual(check('^24.0.0')[0].warnings, 1)
+        self.assertFalse((self.project / 'executed').exists())
 
     def test_unsafe_manifest(self):
         self.manifest.write_text('PRIVATE_CANARY')
@@ -186,6 +281,7 @@ class UpdaterTest(unittest.TestCase):
                 directory.mkdir(parents=True)
             shutil.copy(BIN / 'scripts/pi-update', tool)
             shutil.copy(BIN / 'lib/sandbox/doctor.py', helper)
+            shutil.copy(BIN / 'lib/sandbox/toolchains.py', helper.parent)
             # Stub only broker discovery in the test copy. No real service actions.
             with helper.open('a') as file:
                 file.write("\ndef broker_version(): return 'inactive'\n")
@@ -200,6 +296,7 @@ echo 1.1.0 >"$HOME/.pi/agent/install/current-version"
             npm = home / '.local/bin/npm'
             npm.write_text('''#!/bin/bash
 echo "$*" >>"$HOME/log"
+if [[ $* == *'run test' && -e $HOME/fail-tests ]]; then exit 1; fi
 if [[ $* == *install* ]]; then
     [[ $* == *--ignore-scripts* && $* == *--save-exact* && ${!#} == @earendil-works/pi-coding-agent@1.1.0 ]] || exit 1
     sed -i s/1.0.0/1.1.0/g package.json package-lock.json node_modules/@earendil-works/pi-coding-agent/package.json
@@ -234,6 +331,26 @@ fi
             self.assertEqual(log.count('install'), 1)
             self.assertEqual(log.count('run test'), 2)
             self.assertEqual(log.count('run typecheck'), 2)
+
+            # Rehearse a compatibility failure and a deliberate rollback, not
+            # an automatic downgrade or a second invocation of the updater.
+            failure = home / 'fail-tests'
+            failure.touch()
+            result = invoke('--sync')
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('Partial sync', result.stderr)
+            self.assertEqual(doctor.managed_version(home), '1.1.0')
+            failure.unlink()
+            candidate = install / 'current-version.tmp'
+            candidate.write_text('1.0.0\n')
+            candidate.replace(install / 'current-version')
+            git('restore', '--source=HEAD', '--worktree', 'package.json', 'package-lock.json')
+            self.assertIn('SDK mismatch', invoke('--sync').stderr)
+            # Simulate reinstalling the reviewed lockfile in the disposable home.
+            (sdk / 'package.json').write_text('{"version":"1.0.0"}')
+            result = invoke('--sync')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((home / 'log').read_text().count('update'), 1)
 
 
 if __name__ == '__main__':

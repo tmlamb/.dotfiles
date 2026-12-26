@@ -22,6 +22,12 @@ main() {
     select_workspace
     plan_workspace_mounts
     if [[ $check_only == true ]]; then
+        if [[ $grant_type == checkout ]]; then
+            reject_nested_mounts "$cwd"
+            # Only project mounts, never runtime, home or management grants.
+            if [[ $print_mounts == true ]]; then printf '%s\0' "${workspace_mounts[@]}"; fi
+            return
+        fi
         jq -cn --arg class "$directory_class" --arg access "$directory_access" --arg agent "$directory_agent" \
             --argjson approval "$approval" '{ $class, $access, $agent, $approval }'
         return
@@ -33,7 +39,7 @@ main() {
     state=$project
     if [[ $workspace == true ]]; then state=$project/workspace; fi
     if [[ $prefetch == true ]]; then
-        # Replace all project grants before sharing networking. The helper gets
+        # Replace all project grants before enabling egress. The helper gets
         # one lockfile and a cache, never project code, .npmrc or Pi's home.
         [[ -f $cwd/package-lock.json && ! -L $cwd/package-lock.json ]] || die 'expected a regular package-lock.json'
         workspace_mounts=(--ro-bind "$cwd/package-lock.json" /opt/package-lock.json
@@ -41,7 +47,13 @@ main() {
         cwd=/tmp
     fi
     build_sandbox
-    if [[ $network == host || $prefetch == true ]]; then share_host_network; fi
+    local egress=none tools=agent
+    if [[ $workspace == true ]]; then tools=workspace; fi
+    if [[ $prefetch == true ]]; then tools=prefetch; fi
+    if [[ $network == host || $prefetch == true ]]; then
+        egress=internet
+        setup_internet
+    fi
     if [[ $broker == true ]]; then grant_model_access; fi
     if [[ $prefetch == true ]]; then
         bwrap+=(--setenv HOME /tmp)
@@ -56,6 +68,7 @@ main() {
         command=(/usr/bin/script -qe -c 'exec /usr/bin/bash' /dev/null)
         relay_resize
     fi
+    if [[ -n $docker_session ]]; then grant_docker_session; fi
     if [[ $forward != 0 ]]; then
         bwrap+=(--ro-bind "$helpers/forward.py" /opt/workspace/forward.py)
         command=(/usr/bin/python3 -IS /opt/workspace/forward.py "$forward" "${command[@]}")
@@ -66,22 +79,27 @@ main() {
         connect_unread_indicator
     fi
 
+    local indicator=false
     if [[ $prefetch == false && -t 0 && -t 1 && -n ${TMUX_PANE:-} ]] &&
-        /usr/bin/python3 -ISB "$helpers/../zipline/status.py" "$network"; then
+        /usr/bin/python3 -ISB "$helpers/../zipline/status.py" "$network" "$directory_access" "$directory_agent" "${docker_session:+docker}"; then
+        indicator=true
         # Pass only the display hint, never the tmux socket or pane ID.
         bwrap+=(--setenv ZIPLINE_TMUX_STATUS 1)
     fi
-    if [[ $prefetch == false && $grant_type == directory ]]; then
+    if [[ -n $docker_session && $indicator == false ]]; then
+        printf 'sandbox: isolated Docker access granted (%s)\n' "$network" >&2
+    fi
+    if [[ $prefetch == false && $grant_type == directory && ( ${ZIPLINE_MANAGED:-} != 1 || $indicator == false ) ]]; then
         printf 'sandbox: %s directory %s | agent %s\n' "$directory_access" "${checkouts[0]}" "$directory_agent" >&2
     fi
     if [[ $prefetch == true || ${ZIPLINE_MANAGED:-} != 1 || ! -t 0 || ! -t 1 ]]; then
         if [[ $prefetch == true ]]; then
             printf 'sandbox: public npm prefetch only; no checkout mounted\n' >&2
-            network='host (fixed downloader)'
+            network='internet (fixed downloader)'
         elif [[ $grant_type == checkout ]]; then
             printf 'sandbox: writable checkout %s\n' "${checkouts[@]}" >&2
         fi
-        printf 'sandbox: network %s | state %s\n' "$network" "$state" >&2
+        printf 'sandbox: network %s | state %s\n' "${network/host/internet}" "$state" >&2
     fi
     # Scope mode preserves the controlling terminal, descriptors and exit status.
     # Never let systemd expand dollar signs in argv, including literal Pi prompts.
@@ -89,7 +107,7 @@ main() {
     export XDG_RUNTIME_DIR=/run/user/$EUID
     exec /usr/bin/systemd-run --user --scope --quiet --expand-environment=no \
         --description='Repository sandbox' -p CPUQuota=400% -p MemoryMax=8G -p TasksMax=512 \
-        -- /usr/bin/python3 -ISB "$helpers/policy.py" "$forward" "${bwrap[@]}" -- "${command[@]}"
+        -- /usr/bin/python3 -ISB "$helpers/policy.py" "$forward" "$egress" "$home" "$tools" "${bwrap[@]}" -- "${command[@]}"
 }
 
 die() {
@@ -101,10 +119,13 @@ usage() {
     printf '%s\n' 'Usage: sandbox [--repo DIR | --directory DIR] [--broker] [--network none|host] [--] COMMAND [ARG...]' \
         '       sandbox doctor [--project DIR]  (read-only host and package-manager checks)' \
         '       sandbox --check-directory DIR [options]  (inspect policy, without launching)' \
+        '       sandbox --check-worktree DIR  (validate Zipline worktree, without launching)' \
         'Directory options: --access auto|read-only|read-write --agent auto|on|off --approve-sensitive' \
         '       sandbox --context DIR --worktree DIR [--worktree DIR ...] [--broker] [--network none|host] COMMAND ...' \
         '       sandbox [--repo DIR] --prefetch-npm' \
+        '--network host is the legacy name for filtered IPv4 internet, not the host namespace.' \
         'Use --workspace [--forward PORT] for broker-free tools and optional host loopback forwarding.' \
+        'Experimental: --workspace --docker-session ID attaches to an existing checkout engine.' \
         'Use --keep-cwd to start in the current directory within the granted scope.' \
         'Defaults: nearest checkout, no network. Host model access: sandbox --broker pi'
 }
@@ -115,12 +136,14 @@ parse_arguments() {
     workspace=false
     prefetch=false
     forward=0
+    docker_session=
     context=
     grant_type=checkout
     directory_access=auto
     directory_agent=auto
     approved=false
     check_only=false
+    print_mounts=false
     requested_paths=()
     linked_only=false
     keep_cwd=false
@@ -131,6 +154,10 @@ parse_arguments() {
             --broker) broker=true; shift ;;
             --workspace) workspace=true; shift ;;
             --prefetch-npm) prefetch=true; workspace=true; shift ;;
+            --docker-session)
+                [[ -z $docker_session && ${2:-} =~ ^[0-9a-f]{32}$ ]] || die 'expected one Docker session ID'
+                docker_session=$2
+                shift 2 ;;
             --forward)
                 [[ ${2:-} =~ ^[1-9][0-9]{3,4}$ ]] || die 'expected port 1024-65535'
                 (( $2 >= 1024 && $2 <= 65535 )) || die 'expected port 1024-65535'
@@ -144,6 +171,14 @@ parse_arguments() {
                 [[ -n ${2:-} ]] || die 'missing directory'
                 if [[ $1 == --check-directory ]]; then check_only=true; fi
                 grant_type=directory
+                requested_paths+=("$2")
+                shift 2 ;;
+            --check-worktree|--worktree-mounts)
+                if [[ $1 == --worktree-mounts ]]; then print_mounts=true; fi
+                [[ -n ${2:-} && $# == 2 && ${#requested_paths[@]} == 0 && -z $context ]] || die 'expected a single worktree for validation'
+                check_only=true
+                workspace=true
+                linked_only=true
                 requested_paths+=("$2")
                 shift 2 ;;
             --repo|--worktree)
@@ -165,6 +200,10 @@ parse_arguments() {
         esac
     done
     [[ $network == none || $network == host ]] || die 'expected network mode none or host'
+    if [[ -n $docker_session && ( $workspace != true || $broker == true || $prefetch == true ||
+        $grant_type == directory || -n $context ) ]]; then
+        die 'Docker session requires a single checkout workspace without broker or prefetch'
+    fi
     if [[ $grant_type != directory && ( $directory_access != auto || $directory_agent != auto || $approved == true ) ]]; then
         die 'directory permissions require --directory'
     fi
@@ -178,8 +217,8 @@ parse_arguments() {
     fi
     (($#)) || { usage >&2; exit 1; }
     command=("$@")
-    if [[ $forward != 0 && ( $workspace != true || $network != none ) ]]; then
-        die '--forward requires --workspace and network none'
+    if [[ $forward != 0 && $workspace != true ]]; then
+        die '--forward requires --workspace'
     fi
     if [[ $workspace == true && ( $broker == true || $1 == pi ) ]]; then
         die 'workspace tools cannot use Pi or the broker; use the agent window'
@@ -224,10 +263,10 @@ locate_runtimes() {
     [[ $release == "$pi_install/releases/$version" && $cli == "$release/"* && -x $cli ]] ||
         die 'invalid Pi installation'
 
-    node=$(resolve "$home/.local/bin/node")
-    npm=$(resolve "$home/.local/lib/node_modules/npm")
-    [[ -x $node && -f $node && -f $npm/bin/npm-cli.js && -f $npm/bin/npx-cli.js ]] ||
-        die 'missing Node or npm runtime'
+    # Reserve the approved locations during workspace selection. policy.py
+    # validates and pins the actual grants just before executing Bubblewrap.
+    node=$home/.local/bin/node
+    npm=$home/.local/lib/node_modules/npm
 }
 
 # Workspace selection and grants ------------------------------------------------
@@ -272,7 +311,8 @@ preserve_working_directory() {
 validate_workspace_dir() {
     local path=$1 reserved
     [[ $path == "$home/"* && -d $path && -O $path ]] || die "expected a user-owned directory below home: $path"
-    for reserved in "$state_root" "$pi_install" "$node" "$npm"; do
+    for reserved in "$state_root" "$pi_install" "$node" "$npm" \
+        "$home/.local/lib/node_modules/corepack" "$home/.cache/node/corepack"; do
         if paths_overlap "$path" "$reserved"; then die "grant overlaps $reserved"; fi
     done
 }
@@ -446,7 +486,7 @@ plan_workspace_mounts() {
     local file path tree
     checkouts=()
     workspace_mounts=()
-    mount_roots=(/usr "$state_root" "$release" "$npm")
+    mount_roots=(/usr "$state_root" "$release")
 
     if [[ $grant_type == directory ]]; then
         plan_directory
@@ -479,6 +519,35 @@ reject_nested_mounts() {
             [[ $target != "$root/"* ]] || die "unexpected nested mount: $target"
         done
     done <<< "$mounts"
+}
+
+# A host supervisor owns the endpoint. Never accept a socket path or search
+# workspace state: that state is writable and shared across network policies.
+grant_docker_session() {
+    local runtime=/run/user/$EUID dir endpoint
+    dir=$runtime/sandbox-docker.$docker_session
+    endpoint=$dir/$network-${project##*/}
+    local path
+    for path in "$runtime" "$dir" "$endpoint"; do
+        [[ -d $path && -O $path && ! -L $path && $(stat -c %a -- "$path") == 700 ]] ||
+            die 'Docker session unavailable for this checkout and network policy'
+    done
+    [[ -S $endpoint/engine.sock && -O $endpoint/engine.sock && ! -L $endpoint/engine.sock ]] ||
+        die 'missing or unsafe Docker session socket'
+    # A connection is an activation request. Check the service, not the
+    # socket, for lazy engines. Eager test backends still need a live probe.
+    if [[ -f $dir/on-demand ]]; then
+        systemctl --user is-active --quiet "sandbox-docker.$docker_session.service" || die 'Docker service unavailable'
+    else
+        (cd "$endpoint" && /usr/bin/python3 -ISB -c '
+import socket, sys
+with socket.socket(socket.AF_UNIX) as sock:
+    sock.settimeout(1)
+    sys.exit(sock.connect_ex("engine.sock") != 0)
+') || die 'Docker session is no longer listening'
+    fi
+    bwrap+=(--ro-bind "$endpoint/engine.sock" /run/agent/docker.sock
+        --setenv DOCKER_HOST unix:///run/agent/docker.sock)
 }
 
 # Persistent state ------------------------------------------------------------
@@ -567,11 +636,6 @@ build_sandbox() {
         --ro-bind-data 3 /etc/passwd --ro-bind-data 4 /etc/group
         --ro-bind-data 5 /etc/hosts --ro-bind-data 6 /etc/nsswitch.conf
 
-        --ro-bind "$node" /opt/node/bin/node
-        --ro-bind "$npm" /opt/node/lib/node_modules/npm
-        --symlink ../lib/node_modules/npm/bin/npm-cli.js /opt/node/bin/npm
-        --symlink ../lib/node_modules/npm/bin/npx-cli.js /opt/node/bin/npx
-
         --bind "$state/cache" /var/cache/agent
         "${workspace_mounts[@]}" --chdir "$cwd"
 
@@ -584,7 +648,6 @@ build_sandbox() {
     )
     if [[ $prefetch == false ]]; then
         bwrap+=(--bind "$state/home" /home/agent)
-        inherit_pnpm
     fi
     if [[ $workspace == false ]]; then
         bwrap+=(--ro-bind "$release" /opt/pi/release --symlink ../release/node_modules/.bin/pi /opt/pi/bin/pi
@@ -594,39 +657,6 @@ build_sandbox() {
     for var in TERM COLORTERM; do
         if [[ ${!var:-} =~ ^[a-zA-Z0-9._+-]{1,64}$ ]]; then bwrap+=(--setenv "$var" "${!var}"); fi
     done
-}
-
-# Share the Corepack shims and installed pnpm releases, never the user's
-# package store or npm configuration. Corepack reads project pins inside bwrap.
-inherit_pnpm() {
-    local dist=$home/.local/lib/node_modules/corepack/dist cache=$home/.cache/node/corepack
-    local dir version default=''
-    [[ -f $dist/pnpm.js && -d $cache/v1/pnpm ]] || return 0
-    [[ $(resolve "$dist") == "$dist" && $(resolve "$cache/v1/pnpm") == "$cache/v1/pnpm" ]] ||
-        die 'unexpected Corepack runtime link'
-    [[ -f ${dist%/*}/package.json && ! -L ${dist%/*}/package.json ]] || die 'invalid Corepack manifest'
-    mount_roots+=("$dist" "$cache/v1/pnpm")
-    # Corepack already enforces the project pin. Avoid pnpm 12 trying to
-    # resolve its own version from registry metadata a second time.
-    bwrap+=(--ro-bind "$dist" /opt/node/lib/node_modules/corepack/dist
-        --ro-bind "${dist%/*}/package.json" /opt/node/lib/node_modules/corepack/package.json
-        --symlink ../lib/node_modules/corepack/dist/pnpm.js /opt/node/bin/pnpm
-        --symlink ../lib/node_modules/corepack/dist/pnpx.js /opt/node/bin/pnpx
-        --setenv COREPACK_HOME /opt/corepack --setenv COREPACK_DEFAULT_TO_LATEST 0
-        --setenv COREPACK_ENABLE_NETWORK 0 --setenv pnpm_config_pm_on_fail ignore
-        --setenv pnpm_config_store_dir /var/cache/agent/pnpm-store)
-    for dir in "$cache"/v1/pnpm/*; do
-        version=${dir##*/}
-        [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && ! -L $dir && -f $dir/.corepack ]] || continue
-        bwrap+=(--ro-bind "$dir" "/opt/corepack/v1/pnpm/$version")
-    done
-    if [[ -f $cache/lastKnownGood.json && ! -L $cache/lastKnownGood.json ]]; then
-        default=$(jq -r '.pnpm // empty' "$cache/lastKnownGood.json")
-        if [[ $default =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            exec 9<<<"{\"pnpm\":\"$default\"}"
-            bwrap+=(--ro-bind-data 9 /opt/corepack/lastKnownGood.json)
-        fi
-    fi
 }
 
 # Mount only specific resources in a fresh tree outside the writable HOME.
@@ -711,16 +741,7 @@ inherit_workspace_profile() {
 }
 
 setup_workspace() {
-    local editor=/usr/local/bin/nvim runtime=/usr/local/share/nvim/runtime
     inherit_workspace_profile
-    if [[ -x $editor && -d $runtime ]]; then
-        mount_roots+=("$runtime")
-        bwrap+=(--ro-bind "$editor" /opt/nvim/bin/nvim --ro-bind "$runtime" /opt/nvim/share/nvim/runtime)
-        if [[ -d /usr/local/lib/nvim/parser ]]; then
-            mount_roots+=(/usr/local/lib/nvim/parser)
-            bwrap+=(--ro-bind /usr/local/lib/nvim/parser /opt/nvim/lib/nvim/parser)
-        fi
-    fi
     bwrap+=(--setenv PATH /opt/nvim/bin:/opt/node/bin:/usr/bin
         --setenv ZIPLINE_SANDBOX workspace --setenv ZIPLINE_SANDBOX_NETWORK "$network"
         --setenv EDITOR nvim --setenv SHELL /usr/bin/zsh --setenv ZDOTDIR /opt/workspace
@@ -762,11 +783,11 @@ connect_workspace_clipboard() {
         --ro-bind "$helpers/clipboard.py" /opt/workspace/clipboard.py)
 }
 
-share_host_network() {
-    local resolver cert
-    resolver=$(resolve /etc/resolv.conf)
+setup_internet() {
+    local cert
     cert=$(resolve /etc/ssl/cert.pem)
-    bwrap+=(--share-net --ro-bind "$resolver" /etc/resolv.conf
+    exec 10<<<'nameserver 10.0.2.3'
+    bwrap+=(--ro-bind-data 10 /etc/resolv.conf
         --ro-bind "$cert" /etc/ssl/cert.pem
         --symlink ../cert.pem /etc/ssl/certs/ca-certificates.crt)
 }

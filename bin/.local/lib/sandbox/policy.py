@@ -3,6 +3,7 @@ import ctypes as C
 import errno
 import os
 from pathlib import Path
+import subprocess
 import sys
 
 
@@ -50,9 +51,13 @@ if __name__ == '__main__':
         # Do not expose a listener until both isolation prerequisites passed.
         fd = filter_fd()
         port = int(sys.argv[1])
-        mounts = []
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        try:
+            from toolchains import grants
+            mounts = grants(Path(sys.argv[3]), sys.argv[4])
+        except (ImportError, OSError, ValueError) as exc:
+            sys.exit(f'sandbox: cannot grant toolchain: {exc}')
         if port:
-            sys.path.insert(0, str(Path(__file__).resolve().parent))
             from forward import start_host
             try:
                 bridge = start_host(port)
@@ -60,9 +65,17 @@ if __name__ == '__main__':
                 if exc.errno == errno.EADDRINUSE:
                     sys.exit(f'sandbox: host port 127.0.0.1:{port} is already in use; choose another --forward port')
                 sys.exit(f'sandbox: cannot set up forwarding on 127.0.0.1:{port}: {exc}')
-            mounts = ['--ro-bind', bridge, '/run/agent/forward']
+            mounts.extend(['--ro-bind', bridge, '/run/agent/forward'])
             print(f'sandbox: forwarding 127.0.0.1:{port} to this pane only', file=sys.stderr)
-        args = sys.argv[2:]
+        if sys.argv[2] == 'internet':
+            from egress import pane
+            try:
+                mounts.extend(pane())
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+                sys.exit(f'sandbox: cannot set up isolated internet access: {exc}')
+        elif sys.argv[2] != 'none':
+            sys.exit('sandbox: invalid egress policy')
+        args = sys.argv[5:]
         end = args.index('--')
         os.execv('/usr/bin/bwrap', ['bwrap', '--seccomp', str(fd), *args[:end], *mounts,
                                    '--remount-ro', '/', *args[end:]])

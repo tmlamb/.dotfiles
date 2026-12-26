@@ -122,7 +122,30 @@ async def guest(port):
         task.add_done_callback(active.discard)
 
 
-if __name__ == '__main__':
+async def docker_bridge():
+    # Runs inside the engine namespaces. Each stream starts with a two-byte
+    # destination port. Zero reserves a lifetime connection for the host.
+    async def connect(reader, writer):
+        try:
+            port = int.from_bytes(await asyncio.wait_for(reader.readexactly(2), 5), 'big')
+            if port == 0:
+                writer.write(b'1')
+                await reader.read(1)
+            elif port >= 1024:
+                target = await asyncio.wait_for(asyncio.open_connection('127.0.0.1', port), 5)
+                await relay((reader, writer), target)
+        except (OSError, asyncio.IncompleteReadError):
+            pass
+        finally:
+            writer.close()
+
+    server = await asyncio.start_unix_server(connect, sock=socket.socket(fileno=0))
+    await server.serve_forever()
+
+
+if __name__ == '__main__' and sys.argv[1:] == ['--docker']:
+    asyncio.run(docker_bridge())
+elif __name__ == '__main__':
     # Reparent to the sandbox init so interactive script(1) can exit normally.
     child = os.fork()
     if child:

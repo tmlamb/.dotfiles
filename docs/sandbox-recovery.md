@@ -15,6 +15,13 @@ This is a recovery checklist, **not yet a one-command OS bootstrap**. See [Phase
 
 Use `--tags node,zsh -K` for user runtimes and shell profiles. Corepack and the offline tests share [`arch/pnpm.versions`](../arch/pnpm.versions). Install managed Pi and restore editor plugins and other local resources separately. Run `ansible-playbook local.yml --tags sandbox` to opt into socket activation and validation, or `--tags doctor` for diagnostics only. Run the verification suite before restoring private projects.
 
+**Clean-host acceptance:** rehearse on a disposable account first, then a fresh Arch installation. Record both Git revisions, kernel and package versions, skipped fixtures and failures. Do not restore private keys, Pi credentials, project state or existing tmux sessions for this test.
+
+1. Preview and apply the development profiles with `-e dotfiles_folders=bin,pi-broker,pi,tmux,nvim,zsh,personal` on the `dotfiles` tag. Check a second run for unexpected changes. Avoid the untagged workstation playbook. Follow the runtime and broker steps above, install extension dependencies with `npm --prefix pi ci --ignore-scripts --no-audit --no-fund` from `~/.dotfiles`, then run `sandbox doctor` and `bash tests/verify-sandbox.sh`.
+2. Test Restricted first. Check Networked separately with working TUN and a public endpoint that needs no credentials. Reopen panes after network or VPN changes. Confirm forwarding requires an explicit grant. Do not use a real LAN service to test isolation.
+3. For optional Docker, verify the test account's subordinate ID allocations, preview `ansible-playbook local.yml --tags sandbox_docker --check`, then apply that tag with `-K`. Test a fresh linked worktree with `python3 -ISB tests/zipline-docker.py --native` from the dotfiles clone (requires static BusyBox). Confirm first-use activation, teardown and no new host Docker socket or service. Check `release_tools` separately using the offline gate below.
+4. Rehearse rollback using the procedure below and rerun diagnostics. Keep live inference and natural OAuth renewal as separate checks on an approved account.
+
 **Standalone recovery without Ansible:** use the following steps instead, not in addition to the playbook.
 
 1. Use a non-root account with a real, user-owned `/home/USER` other than `/home/agent`, merged `/usr`, user namespaces, cgroup v2 and a working systemd user manager. The current gitstatus grant is x86-64 specific. Use the exact `~/.dotfiles` location; profile validation deliberately rejects arbitrary symlink targets.
@@ -35,6 +42,43 @@ The installer plans the entire selection with GNU Stow before applying it. It ig
 - **After a tmux upgrade or indicator change:** save work, reload with `prefix r`, then recreate old sessions. Previous registrations may display Host until relaunched. A badge is advisory; it is not a substitute for verifying the launcher.
 - **Interrupted helpers:** forwarding and clipboard listeners track their owner and handle SIGTERM. Killing a helper itself with SIGKILL prevents cleanup code from running; a stale socket path does not imply a live listener. Check for active owners before removing anything and never delete unrelated runtime directories.
 
+## Roll back a failed upgrade
+
+First decide whether this is drift or a regression. If the new release works but `sandbox doctor` reports a stale broker or extension version, wait for idle clients and use `pi-update --sync`. It does not upgrade managed Pi. If security checks or compatibility fail, stop using the affected sessions. Do not disable isolation, switch to Host as a workaround or run another update hoping to recover the previous version.
+
+1. **Preserve a baseline.** Before upgrades, record the known-good dotfiles and Ansible commits, `sandbox doctor` summary, `node --version`, `npm --version` and test results privately. After failure, capture the same information and the failed check. Save unsaved buffers, review staged, unstaged and untracked work and back it up privately. Do not commit credentials or use `git reset --hard`.
+2. **Quiesce the affected processes.** Finish or cancel turns and close the affected Pi processes and workspace panes. For broker or managed-runtime rollback, stop activation as well as the service: `systemctl --user stop pi-broker.socket pi-broker.service`. This does not disable login activation. Old panes cannot reuse a replaced socket.
+3. **Restore only the broken layer.** Use a reviewed revision compatible with the other components. If the broker or launcher changed, revert the offending code and unit changes in the trusted dotfiles checkout, preview `./install`, then `./install --apply` if links need repair. Reload the user manager with `systemctl --user daemon-reload` for unit changes. If only extension dependencies regressed, restore the matching reviewed `pi/package.json` and `pi/package-lock.json` together after saving local edits. Run `npm --prefix pi ci --ignore-scripts --no-audit --no-fund` to recreate `pi/node_modules` (add `--offline` if cached). Don't restore old authentication, trust or project state as part of a code rollback.
+4. **Managed Pi only:** the 1.11.0 installer retains the release running the update and selects a release with `current-version`. Check the layout before relying on this. Select a trusted, compatible release that still meets the security requirements. In particular, do not assume 1.10.0 is safe just because it was retained. If no acceptable release is available, keep the service stopped and repair through a reviewed upstream installation.
+
+   For this managed layout only, set `previous` to the reviewed version recorded before the failed upgrade. This Bash block checks the retained CLI and SDK and atomically replaces only the version selector. It does not modify either release or any credentials.
+
+   ```bash
+   (
+       set -eu
+       root=$HOME/.pi/agent/install
+       [[ ${previous:-} =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+       release=$root/releases/$previous
+       [[ $(realpath -e -- "$release") == "$release" ]]
+       [[ -x $release/node_modules/.bin/pi && -f $release/node_modules/@earendil-works/pi-coding-agent/dist/index.js ]]
+       [[ -f $root/current-version && ! -L $root/current-version ]]
+       tmp=$(mktemp "$root/current-version.XXXXXXXX")
+       trap 'rm -f -- "$tmp"' EXIT
+       printf '%s\n' "$previous" >"$tmp"
+       mv -T -- "$tmp" "$root/current-version"
+   )
+   ```
+
+5. **Verify before returning to work.** From the trusted clone, run `bash tests/verify-sandbox.sh --portable`. Start the socket if stopped (`systemctl --user start pi-broker.socket`), check `sandbox doctor`, then run the full suite. Resolve any remaining mismatch before starting work. Use `pi-update --sync` only if the managed release is the intended target; it may rewrite clean dependency files. Reopen a disposable Restricted pane and recheck the broker version after activation, isolation and inference before reopening real sessions. A failed gate means stop and investigate, not silent fallback.
+
+The updater fixture rehearses failure, selector replacement and detection of a stale installed SDK with synthetic files. It does not downgrade the live account, exercise old session formats or prove an actual OS rollback.
+
+## Disk limits
+
+The reviewed host stores workspaces and `~/.local/state/sandbox` on the same ext4 filesystem. No project quota mount option was visible. A UID quota would charge the desktop and unrelated host work too. Cgroup I/O limits throttle throughput, not allocated space. Quotas on sandbox state alone would not constrain live checkout writes. `df -h` and `df -i` on both paths give a read-only check of remaining space and inodes, not enforcement.
+
+Keep the current mount policy unchanged. If a hard limit becomes necessary, first rehearse filesystem project quotas or a dedicated bounded filesystem on disposable storage. Budget both blocks and inodes for each checkout and its state, account for shared worktrees and non-sandbox writes, and test out-of-space handling and recovery. Do not change a live filesystem or delegate privileged quota management to the launcher.
+
 ## Upgrade pressure tests
 
 Run the suite before and after kernel, systemd, Bubblewrap, Pi, Node, tmux, fzf or profile updates. Reboot for the new kernel; test new processes, not just an old tmux server or resident broker. Use [pi-update](sandbox.md#updating-pi) for Pi upgrades, or `pi-update --sync` after an external upgrade. Confirm the managed SDK, broker and extension target with `sandbox doctor`. Reopen old Pi panes. If a security check regresses, stop launching affected sessions and repair or roll back to a supported combination. Do not bypass the launcher. Record versions, the failing check and a minimal synthetic reproducer, not a dump of the real environment.
@@ -52,7 +96,7 @@ On systemd 262, `systemd-analyze --user security pi-broker.service` went from **
 
 ## Offline release checks
 
-Run these on a trusted release workstation, not in a project pane. Scanners are not needed for `sandbox`, `sandbox doctor` or the 17 runtime checks. In `~/ansible`, preview `ansible-playbook local.yml --tags release_tools --check -K`, then repeat without `--check`. This opt-in tag installs Arch Gitleaks, OSV-Scanner and uv plus a reviewed Semgrep version via `uv tool install`. It does not fetch advisory data. Record Arch versions with `pacman -Q gitleaks osv-scanner uv` (the Gitleaks binary may lack a version string) and check Semgrep with `uv tool list --offline`.
+Run these on a trusted release workstation, not in a project pane. Scanners are not needed for `sandbox`, `sandbox doctor` or either verification group. In `~/ansible`, preview `ansible-playbook local.yml --tags release_tools --check -K`, then repeat without `--check`. This opt-in tag installs Arch Gitleaks, OSV-Scanner and uv plus a reviewed Semgrep version via `uv tool install`. It does not fetch advisory data. Record Arch versions with `pacman -Q gitleaks osv-scanner uv` (the Gitleaks binary may lack a version string) and check Semgrep with `uv tool list --offline`.
 
 **Separate online step:** explicitly refresh the public npm advisory archive before a release. This downloads a whole database, not a query containing project dependencies. Run on the trusted host. A failed download must not replace a working cache.
 
@@ -74,6 +118,8 @@ with zipfile.ZipFile(sys.argv[1]) as z:
 ```
 
 **Offline gate:** from the trusted dotfiles root run `python3 -ISB tests/release-checks.py`. It checks the staged diff and local history with Gitleaks, selected indexed Python/JS/TS sources with `tests/release-rules.yml`, and the indexed Pi npm lockfile with OSV-Scanner. The rules and runner come from the working tree: review them first. Scanners run separately in Bubblewrap with no network, checkout mount or ambient credentials. Synthetic controls exercise detection. A missing or older-than-seven-days database, scanner error or finding blocks a clean result. The timestamp tracks local download age, not upstream completeness.
+
+**Managed runtime:** separately run `python3 -ISB tests/release-checks.py --managed-pi` after installing or updating Pi and before release. This runs only the OSV check against the selected managed release's `package-lock.json`, not the Git index or broker process. It checks the SDK version against the selector and rejects redirected lockfiles. The extension's dependency overrides do not apply to this installation. Compare the active broker version with `sandbox doctor` and repeat after any supported upstream fix. A passing lockfile scan is not an integrity check of installed files.
 
 **Triage:** normal output omits raw scanner reports. Investigate privately with the affected tool and the same scope; never paste unredacted output into issues or model prompts. Revoke exposed credentials first. For static findings, review who controls the input and prefer argument vectors. For advisories, check the dependency path, affected version and fixed release. Document any reviewed exception with rule/advisory ID, scope, rationale, reviewer and expiry; an exception is a release decision, not a passing scan. No blanket exemptions or inline suppressions.
 

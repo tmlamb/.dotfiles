@@ -98,6 +98,9 @@ open_test_directory
 scope=$(tmux show-options -qv -t _agents @zipline-sandbox)
 jq -e --arg path "$plain" '.kind == "directory" and .selected == $path and .worktrees == [] and .network == "none"' <<<"$scope" >/dev/null
 probe_shell _agents:3 "$plain" from-shell
+[[ $(tmux capture-pane -pt _agents:3 -S -) != *'sandbox: read-write directory'* ]]
+badge=$(tmux display-message -pt _agents:3 '#{E:status-right}')
+[[ $badge == *'🔒 Restricted'* && $badge != *' · RO'* && $badge != *' · No agent'* ]]
 probe_editor _agents:1 "$plain" from-editor
 # shellcheck disable=SC2016
 tmux send-keys -t _agents:2 '[[ $HOME == /home/agent && ! -e ../secret && ! -e canary ]] && touch from-agent' Enter
@@ -108,7 +111,7 @@ if (open_tmux_session "$plain" directory read-only off); then exit 1; fi
 [[ $(tmux show-options -qv -t _agents @zipline-sandbox) == "$scope" ]]
 tmux kill-session -t _agents
 ZIPLINE_SANDBOX_NETWORK=host open_test_directory
-tmux send-keys -t _agents:3 "[[ \$ZIPLINE_SANDBOX_NETWORK == host && ! -e ../secret ]] && bash -c ': >/dev/tcp/127.0.0.1/$port' && touch networked" Enter
+tmux send-keys -t _agents:3 "[[ \$ZIPLINE_SANDBOX_NETWORK == host && ! -e ../secret ]] && ! bash -c ': >/dev/tcp/127.0.0.1/$port' && touch networked" Enter
 wait_for _agents:3 "$plain/networked"
 tmux kill-session -t _agents
 mv "$plain" "$fixture/original"
@@ -123,7 +126,7 @@ probe_editor first-topic:1 "$a" from-editor
 [[ $(tmux display-message -pt first-topic:1 '#{E:status-right}') == *'🔒 Restricted'* ]]
 [[ $(tmux capture-pane -pt first-topic:3 -S -) != *'sandbox: writable checkout'* ]]
 [[ $(tmux capture-pane -pt first-topic:3 -S -) != *'🔒 Restricted'* ]]
-# Networked tools can reach host loopback but still get the same filesystem,
+# Networked tools cannot reach host loopback and get the same filesystem,
 # credential and socket restrictions. Only contact our test-owned listener.
 # shellcheck disable=SC2016
 "$lib/../../scripts/sandbox" --workspace --repo "$a" --network host bash -ec '
@@ -131,7 +134,7 @@ probe_editor first-topic:1 "$a" from-editor
     [[ ! -e canary && ! -e "$1" && ! -w .git && ! -e ../.bare/config ]]
     [[ ! -v TMUX && ! -v SSH_AUTH_SOCK && ! -v WAYLAND_DISPLAY ]]
     [[ ! -e /run/agent/pi-broker.sock && ! -e /var/lib/pi-agent && ! -e /var/run/docker.sock ]]
-    : >"/dev/tcp/127.0.0.1/$2"
+    if (: >"/dev/tcp/127.0.0.1/$2") 2>/dev/null; then exit 1; fi
 ' test "$b" "$port"
 # A direct, networked invocation in a host pane must not inherit the session's
 # Restricted badge. Use only a fixed sleep command, never project code.
@@ -143,16 +146,21 @@ for _ in {1..80}; do
     sleep .05
 done
 [[ $(tmux display-message -pt "$host_pane" '#{E:status-right}') == *'🌐 Networked'* ]]
-[[ $(tmux capture-pane -pt "$host_pane") == *'sandbox: network host'* ]]
+[[ $(tmux capture-pane -pt "$host_pane") == *'sandbox: network internet'* ]]
 # A pane respawn can retain old options. Even with bwrap in the foreground,
 # neither a malformed token nor one belonging to a previous PID is trusted.
 registration=$(tmux show-options -pqv -t "$host_pane" @zipline-policy)
 pane_pid=$(tmux display-message -pt "$host_pane" '#{pane_pid}')
 [[ $registration == "host:$pane_pid:"* ]]
-for stale in "none:$pane_pid:broken" "none:0:${registration##*:}" "host:0:${registration##*:}"; do
+for stale in "none:$pane_pid:broken" "none:0:${registration##*:}" "host:0:${registration##*:}" "${registration}:invalid"; do
     tmux set-option -pt "$host_pane" @zipline-policy "$stale"
     [[ $(tmux display-message -pt "$host_pane" '#{E:status-right}') == *'🔴 Host'* ]]
 done
+tmux set-option -pt "$host_pane" @zipline-policy "${registration}:ro"
+badge=$(tmux display-message -pt "$host_pane" '#{E:status-right}')
+[[ $badge == *'🌐 Networked · RO'* && $badge != *'No agent'* ]]
+tmux set-option -pt "$host_pane" @zipline-policy "${registration}:no-agent"
+[[ $(tmux display-message -pt "$host_pane" '#{E:status-right}') == *'🌐 Networked · No agent'* ]]
 tmux set-option -pt "$host_pane" @zipline-policy "$registration"
 [[ $(tmux display-message -pt "$host_pane" '#{E:status-right}') == *'🌐 Networked'* ]]
 tmux send-keys -t "$host_pane" C-c
@@ -269,11 +277,19 @@ done
 policy_scope=$(tmux show-options -qv -t picker-target @zipline-sandbox)
 jq -e '.policy.access == "read-only" and .policy.agent == "off"' <<<"$policy_scope" >/dev/null
 [[ $(tmux list-windows -t picker-target -F '#{window_index}') == $'1\n2' ]]
+for _ in {1..100}; do
+    [[ $(tmux display-message -pt picker-target:2 '#{pane_title}') != zipline-zsh ]] || break
+    sleep .05
+done
+[[ $(tmux display-message -pt picker-target:2 '#{E:status-right}') == *'🔒 Restricted · RO · No agent'* ]]
+[[ $(tmux capture-pane -pt picker-target:2 -S -) != *'sandbox: read-only directory'* ]]
 for launch in --manual --agent; do
     if /usr/bin/bash -p "$lib/sandbox-agent.sh" "$launch" "$policy_scope" true 2>"$fixture/error"; then exit 1; fi
     grep -Fq 'agent disabled' "$fixture/error"
 done
 tmux kill-session -t picker-target
+"$lib/../../scripts/sandbox" --workspace --directory "$fixture/roots/picker-target" --access read-only --agent off true 2>"$fixture/direct"
+grep -Fq "sandbox: read-only directory $fixture/roots/picker-target | agent off" "$fixture/direct"
 # Exercise both answers on a throwaway hidden home directory, never real keys.
 sensitive=$(mktemp -d "$HOME/.zipline-policy.XXXXXXXX")
 name=$(session_name_for_dir "$sensitive")
@@ -285,7 +301,7 @@ for answer in n y; do
         [[ $screen == *'[y/N]'* ]] && break
         sleep .05
     done
-    [[ $screen == *'read-only, agent off, network host'* && $screen == *'[y/N]'* ]]
+    [[ $screen == *'read-only, agent off, network internet'* && $screen == *'[y/N]'* ]]
     if tmux has-session -t "=$name" 2>/dev/null; then exit 1; fi
     tmux send-keys -t "$picker" "$answer" Enter
     for _ in {1..100}; do
@@ -297,6 +313,8 @@ done
 # shellcheck disable=SC2016
 tmux send-keys -t "$name:2" '[[ ! -w . && ! -e /opt/pi && $ZIPLINE_SANDBOX_NETWORK == host ]] && touch ~/verified' Enter
 wait_for "$name:2" "${states[-1]}/workspace/home/verified"
+[[ $(tmux display-message -pt "$name:2" '#{E:status-right}') == *'🌐 Networked · RO · No agent'* ]]
+[[ $(tmux capture-pane -pt "$name:2" -S -) != *'sandbox: read-only directory'* ]]
 tmux kill-session -t "$name"
 rm "$fixture/config/zipline/config"
 # A rejected directory launch must stay visible in the temporary tmux window.

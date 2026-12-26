@@ -68,6 +68,12 @@ PY
     node --version
     npm --version
     npx --version
+    if [[ -x /usr/bin/go ]]; then
+        [[ $(command -v go) == /usr/bin/go && $(go env GOROOT) == /usr/* ]]
+        [[ $(go env GOMODCACHE) == "$HOME"/* && $(go env GOCACHE) == "$XDG_CACHE_HOME"/* ]]
+        mkdir -p "$(go env GOCACHE)"
+        touch "$(go env GOCACHE)/agent-only"
+    fi
     rg --version >/dev/null
     npm test --offline
 INSIDE
@@ -87,6 +93,37 @@ INSIDE
     [[ ! -e ~/marker && ! -e $PI_CODING_AGENT_DIR/marker && ! -e $XDG_CACHE_HOME/marker ]]
 INSIDE
 
+python3 -ISB "$(dirname "$0")/docker-session.py" "$launcher" "$checkout" "$sibling"
+
+# Compose is a client, not a grant to a daemon. Resolve a synthetic build
+# and a relative bind in a path with spaces, without pulling or starting it.
+DOCKER_HOST=unix:///run/docker.sock DOCKER_CONTEXT=canary DOCKER_CONFIG="$fixture" \
+    "${run[@]}" --workspace bash -seu <<'INSIDE'
+    set -o pipefail
+    [[ ! -v DOCKER_HOST && ! -v DOCKER_CONTEXT && ! -v DOCKER_CONFIG ]]
+    [[ ! -e /run/docker.sock && ! -e /var/run/docker.sock && ! -e /dev/kvm ]]
+    if [[ ! -x /usr/bin/docker || ! -x /usr/lib/docker/cli-plugins/docker-compose ]]; then
+        echo 'SKIP  Docker Compose client fixture (not installed)'
+        exit 0
+    fi
+    docker compose version
+    docker compose -f - config --format json <<'YAML' | jq -e --arg root "$PWD" '
+        .services.app.build.context == $root and
+        .services.app.volumes[0].source == ($root + "/sub") and
+        .services.app.volumes[0].read_only and
+        .services.app.depends_on.seed.condition == "service_completed_successfully"'
+services:
+  seed:
+    image: scratch
+  app:
+    build: .
+    volumes: ["./sub:/input:ro"]
+    depends_on:
+      seed:
+        condition: service_completed_successfully
+YAML
+INSIDE
+
 # A Pi launch refreshes host preferences, even for existing scopes. Local
 # settings outside the allowlist survive; removed host defaults reset.
 settings=$state/agent/settings.json
@@ -94,6 +131,12 @@ printf '%s\n' '{"tuiMode":"stale","theme":"stale","defaultModel":"stale","defaul
 "${run[@]}" pi --version
 
 # Verify offline selection without reading a real project or its dependencies.
+if [[ -x /usr/bin/go ]]; then
+    "${run[@]}" --workspace bash -seu <<'INSIDE'
+        [[ $(command -v go) == /usr/bin/go && $(go env GOMODCACHE) == "$HOME"/* ]]
+        [[ $(go env GOCACHE) == "$XDG_CACHE_HOME"/* && ! -e $(go env GOCACHE)/agent-only ]]
+INSIDE
+fi
 mapfile -t versions <"$(dirname "$0")/../arch/pnpm.versions"
 ((${#versions[@]}))
 for version in "${versions[@]}"; do
@@ -102,15 +145,13 @@ for version in "${versions[@]}"; do
         printf 'SKIP  pnpm %s offline fixture (not cached)\n' "$version"
         continue
     fi
-    mkdir "$checkout/pnpm-$version"
-    printf '{"name":"fixture","version":"1.0.0","packageManager":"pnpm@%s"}\n' "$version" >"$checkout/pnpm-$version/package.json"
-    # shellcheck disable=SC2016
-    "${run[@]}" --workspace bash -ec '
-        cd "pnpm-$1"
-        [[ ! -w /opt/corepack/v1/pnpm/$1 && $(pnpm --version) == "$1" ]]
-        pnpm install --offline
-        case $(pnpm store path) in /home/agent/*|/var/cache/agent/*) ;; *) exit 1 ;; esac
-    ' test "$version"
+    "${run[@]}" --workspace bash -s -- "$version" <"$(dirname "$0")/pnpm-workspace.sh"
+    # The same workspace retains its store. Neither the agent nor another
+    # checkout may see its sentinel at the same synthetic path.
+    read -r marker <"$checkout/pnpm-$version/store-marker"
+    "${run[@]}" --workspace test -f "$marker"
+    "${run[@]}" test ! -e "$marker"
+    "$launcher" --repo "$sibling" --workspace test ! -e "$marker"
 done
 profile=$HOME/.pi/agent/settings.json
 if [[ ! -f $profile ]]; then profile=/dev/null; fi
@@ -166,7 +207,8 @@ with socket.socket() as server:
 s = socket.socket()
 s.settimeout(2)
 connected = s.connect_ex(('127.0.0.1', int(sys.argv[1]))) == 0
-assert connected == (sys.argv[2] == 'host')
+assert not connected
+assert ('uplink0' in dict(socket.if_nameindex()).values()) == (sys.argv[2] == 'host')
 '''
         subprocess.run([launcher, '--repo', repo, '--network', mode, 'python3', '-c', check, port, mode], check=True)
 PY
@@ -222,7 +264,7 @@ expect_isolation_failure() {
     grep -Fq "$reason" "$fixture/error" || { head "$fixture/error" >&2; exit 1; }
 }
 expect_isolation_failure 'unexpected nested mount' --tmpfs "$checkout/sub"
-expect_isolation_failure 'cannot resolve' --tmpfs "$HOME/.local/bin"
+expect_isolation_failure 'cannot grant toolchain' --tmpfs "$HOME/.local/bin"
 expect_isolation_failure 'Creating new namespace failed' --disable-userns
 
 mv "$state/cache" "$state/old-cache"

@@ -283,7 +283,7 @@ test('broker boundary and real Pi tool round trips', { timeout: 45000 }, async t
     assert.equal(calls[0].selected, model);
     await t.test('Networked Pi uses the private fake provider and the same checkout state', async () => {
         // No registry calls, package scripts or external connectivity probes.
-        // The namespace identity in matrix.py distinguishes host networking.
+        // The matrix requires a private namespace with the filtered uplink.
         const probe = { ...call, arguments: { command: `set -eu
             grep -qxF '{}' /var/lib/pi-agent/auth.json
             test -f /var/cache/agent/matrix-pi

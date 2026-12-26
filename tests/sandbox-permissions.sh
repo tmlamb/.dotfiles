@@ -58,7 +58,7 @@ done
 printf '%s\n' '{"lockfileVersion":3,"packages":{}}' >"$tree/package-lock.json"
 mkdir -p "$fixture/bin/"{scripts,lib/sandbox}
 cp "$launcher" "$fixture/bin/scripts/"
-cp bin/.local/lib/sandbox/{policy.py,npm-prefetch.mjs} "$fixture/bin/lib/sandbox/"
+cp bin/.local/lib/sandbox/{policy.py,toolchains.py,egress.py,npm-prefetch.mjs} "$fixture/bin/lib/sandbox/"
 python3 -ISB - "$tree/matrix.py" >>"$fixture/bin/lib/sandbox/npm-prefetch.mjs" <<'PY'
 import json, pathlib, sys
 probe = json.dumps(pathlib.Path(sys.argv[1]).read_text())

@@ -22,6 +22,8 @@ fzf
 git
 github-cli
 iproute2
+nftables
+slirp4netns
 jq
 neovim
 openssh
@@ -33,6 +35,7 @@ zsh
 curl
 diffutils
 libcap
+patch
 procps-ng
 shellcheck
 sway

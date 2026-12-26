@@ -194,7 +194,7 @@ setup_context_windows() {
 confirm_directory_policy() {
     local selected=$1 policy=$2 response
     printf '\nZipline: sensitive directory %q\n' "$selected" >&2
-    jq -r --arg network "$ZIPLINE_SANDBOX_NETWORK" \
+    jq -r --arg network "${ZIPLINE_SANDBOX_NETWORK/host/internet}" \
         '"  \(.class): \(.access), agent \(.agent), network \($network)"' <<<"$policy" >&2 || return 1
     printf 'Files are visible to editor and shell processes. Writes can affect host tools.\n' >&2
     printf 'Networking or an enabled agent can transmit file contents off this machine.\n' >&2

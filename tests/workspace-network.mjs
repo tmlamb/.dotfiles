@@ -32,7 +32,7 @@ test('forward only the requested loopback port, then revoke it', { timeout: 1200
     await once(reservation, 'listening');
     const { port } = reservation.address();
     const args = ['--repo', dir, '--workspace', '--forward', String(port)];
-    await assert.rejects(exec(sandbox, [...args, '--network', 'host', 'true']));
+    await assert.rejects(exec(sandbox, [...args, '--network', 'host', 'true']), /already in use/);
     await assert.rejects(exec(sandbox, [...args, 'touch', 'ran']), error => {
         assert.ok(error.stderr.includes(`host port 127.0.0.1:${port} is already in use`));
         assert.doesNotMatch(error.stderr, /cannot enforce|sandbox: forwarding/);
@@ -97,7 +97,7 @@ test('forwarded HTTP serves live checkout edits without sharing host networking'
             }).listen(${port}, '127.0.0.1', () => console.log('ready'));
         });
         process.stdin.resume().on('end', () => process.exit(0));`;
-    const child = spawn(sandbox, ['--repo', dir, '--workspace', '--forward', String(port), 'node', '-e', command],
+    const child = spawn(sandbox, ['--repo', dir, '--workspace', '--network', 'host', '--forward', String(port), 'node', '-e', command],
         { stdio: ['pipe', 'pipe', 'inherit'] });
     t.after(() => child.kill());
     const exited = once(child, 'exit');

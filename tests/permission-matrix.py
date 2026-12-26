@@ -2,6 +2,7 @@
 import errno
 import os
 from pathlib import Path
+import shutil
 import sys
 
 
@@ -45,14 +46,17 @@ def check(role, tree, host, outside):
     read_only = directory and role != 'directory-rw'
 
     for name, current in namespaces().items():
-        assert (current == outside[name]) == (network and name == 'net'), (role, name)
+        assert current != outside[name], (role, name)
+    if network:
+        assert Path('/etc/resolv.conf').read_text() == 'nameserver 10.0.2.3\n', role
+        assert 'uplink0' in Path('/proc/net/route').read_text(), role
     status = dict(line.split(':', 1) for line in Path('/proc/self/status').read_text().splitlines())
     for key in ('CapInh', 'CapPrm', 'CapEff', 'CapBnd', 'CapAmb'):
         assert int(status[key], 16) == 0, (role, key)
     assert int(status['NoNewPrivs']) == 1 and int(status['Seccomp']) == 2, role
     denied = {'MATRIX_SECRET', 'SSH_AUTH_SOCK', 'GPG_AGENT_INFO', 'DBUS_SESSION_BUS_ADDRESS',
               'TMUX', 'TMUX_PANE', 'DISPLAY', 'WAYLAND_DISPLAY', 'DOCKER_HOST', 'NPM_TOKEN',
-              'GITHUB_TOKEN', 'OPENAI_API_KEY', 'AWS_SECRET_ACCESS_KEY'}
+              'DOCKER_CONFIG', 'DOCKER_CONTEXT', 'GITHUB_TOKEN', 'OPENAI_API_KEY', 'AWS_SECRET_ACCESS_KEY'}
     assert not denied.intersection(os.environ), (role, sorted(denied.intersection(os.environ)))
     assert os.environ['HOME'] == str(home) and os.environ['XDG_CACHE_HOME'] == str(cache), role
     assert os.environ['XDG_RUNTIME_DIR'] == str(runtime), role
@@ -61,7 +65,16 @@ def check(role, tree, host, outside):
     if pi:
         assert os.environ['PI_SANDBOX_NETWORK'] == ('host' if network else 'none'), role
     assert ('PI_CODING_AGENT_DIR' in os.environ) == pi, role
-    for file in ('/run/user', '/run/docker.sock', '/run/dbus/system_bus_socket', '/run/agent/forward',
+    # Resolve tools from the actual Pi tool, shell or Neovim job PATH. Never
+    # substitute the host's global npm installation for the approved runtime.
+    for tool in ('node', 'npm', 'npx'):
+        assert shutil.which(tool) == '/opt/node/bin/' + tool, (role, tool)
+    if not prefetch and Path('/opt/corepack').exists():
+        for tool in ('pnpm', 'pnpx'):
+            assert shutil.which(tool) == '/opt/node/bin/' + tool, (role, tool)
+    assert not any(path.startswith(host + '/') for path in os.get_exec_path()), role
+    for file in ('/run/user', '/run/docker.sock', '/var/run/docker.sock', '/dev/kvm', '/dev/vhost-vsock',
+                 '/dev/fuse', '/dev/net/tun', '/run/dbus/system_bus_socket', '/run/agent/forward',
                  host + '/.pi', host + '/.ssh', host + '/.dotfiles', host + '/.local/state/sandbox',
                  host + '/.npmrc', str(tree.parent / 'matrix-private')):
         if Path(file) == tree or (role == 'forwarded' and file == '/run/agent/forward'):
@@ -175,7 +188,7 @@ if __name__ == '__main__':
     tree = Path(sys.argv[1]).resolve(strict=True)
     # Package only the probe and non-secret comparison data for the child.
     import inspect
-    source = 'import errno, os, sys\nfrom pathlib import Path\n'
+    source = 'import errno, os, shutil, sys\nfrom pathlib import Path\n'
     source += inspect.getsource(namespaces) + inspect.getsource(check_descriptors) + inspect.getsource(check)
     source += f'facts = {str(tree), str(Path.home()), namespaces()!r}\n'
     source += 'check(sys.argv[1], *facts)\n'

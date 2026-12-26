@@ -107,7 +107,7 @@ workspace_footer() {
     fi
     case $mode in
         restricted) printf 'Tab: new session mode  |  \033[1;32m🔒 Restricted · Sandbox, no host network\033[0m  |  Ctrl-O: directory permissions\n' ;;
-        networked)  printf 'Tab: new session mode  |  \033[1;33m🌐 Networked · Sandbox, host network\033[0m  |  Ctrl-O: directory permissions\n' ;;
+        networked)  printf 'Tab: new session mode  |  \033[1;33m🌐 Networked · Sandbox, filtered internet\033[0m  |  Ctrl-O: directory permissions\n' ;;
         host)       printf 'Tab: new session mode  |  \033[1;31m🔴 Host · Unsandboxed\033[0m\n' ;;
     esac
 }
@@ -163,7 +163,7 @@ pick_workspace() (
     done
     case $(<"$ZIPLINE_SNAPSHOT.mode") in
         restricted) ZIPLINE_SANDBOX=workspace; ZIPLINE_SANDBOX_NETWORK=none ;;
-        networked) ZIPLINE_SANDBOX=workspace; ZIPLINE_SANDBOX_NETWORK=host; ZIPLINE_SANDBOX_FORWARD='' ;;
+        networked) ZIPLINE_SANDBOX=workspace; ZIPLINE_SANDBOX_NETWORK=host ;;
         host) ZIPLINE_SANDBOX=false; ZIPLINE_SANDBOX_NETWORK=none; ZIPLINE_SANDBOX_FORWARD='' ;;
         *) die 'invalid picker mode' ;;
     esac

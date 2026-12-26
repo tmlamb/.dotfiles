@@ -24,9 +24,15 @@ def main():
         # A host application checking whether it needs its own fallback.
         return True
 
-    network = sys.argv[1]
+    network, access, agent, docker = sys.argv[1:]
     if network not in ('none', 'host') or not os.path.samefile(tty, 0):
         return False
+    # Only fixed labels derived from the launcher's effective grant. A server
+    # with the previous status format still needs the directory banner.
+    suffix = (':ro' if access == 'read-only' else '') + (':no-agent' if agent == 'off' else '')
+    if docker:
+        suffix += ':docker'
+    legacy = (access != 'auto' and ':no-agent' not in right) or (docker and ':docker' not in right)
     # The launcher execs systemd-run and bwrap in place. Track its lifetime,
     # never a project-supplied PID. A respawn can reuse the pane, not this token.
     parent = os.pidfd_open(os.getppid())
@@ -34,9 +40,11 @@ def main():
     if not re.fullmatch(r'[1-9][0-9]*', pane_pid):
         return False
     token = f'{network}:{pane_pid}:{os.urandom(12).hex()}'
+    if not legacy:
+        token += suffix
     tmux('set-option', '-pt', pane, '@zipline-policy', token)
     if os.fork():
-        return True
+        return not legacy
     signal.signal(signal.SIGHUP, signal.SIG_IGN)
     os.setsid()
     os.closerange(0, parent)

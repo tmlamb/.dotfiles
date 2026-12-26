@@ -87,6 +87,14 @@ main() {
         --shell|--editor-shell|--editor)
             args+=(--workspace --keep-cwd)
             if [[ $mode != --editor ]]; then
+                # Only ordinary single-worktree shells get the dormant socket.
+                # No Docker service, token or host CLI config in the environment.
+                local lease
+                if [[ $kind == repository && -z $context && -n ${TMUX:-} && -n ${TMUX_PANE:-} && -x /usr/bin/rootlesskit ]] &&
+                    lease=$(/usr/bin/python3 -ISB "$lib/docker_shell.py" --lease "$scope"); then
+                    [[ $lease =~ ^[0-9a-f]{32}$ ]] || die 'invalid Docker lease'
+                    args+=(--docker-session "$lease")
+                fi
                 agent=zsh
                 if [[ $mode == --editor-shell ]]; then export ZIPLINE_EDITOR_SHELL=1; fi
                 if [[ -n ${1:-} ]]; then args+=(--forward "$1"); fi
