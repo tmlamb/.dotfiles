@@ -86,7 +86,7 @@ def host_checks(report, home):
     report.check(safe, 'Sandbox state parents', 'check ownership, links and 0700 mode under ~/.local/state/sandbox')
     report.check(sys.version_info >= (3, 11), 'Python', 'install Python 3.11+', detail=sys.version.split()[0])
     report.check(hasattr(os, 'unshare') and hasattr(os, 'setns'), 'Network namespace support',
-                 'install Python 3.12+ for Networked panes and npm prefetch')
+                 'install Python 3.12+ for Networked panes')
     for tool, flag in [('bwrap', '--version'), ('git', '--version'), ('jq', '--version'),
                        ('ip', '-V'), ('nft', '--version'), ('slirp4netns', '--version'),
                        ('tmux', '-V'), ('zsh', '--version'), ('script', '--version'), ('findmnt', '--version')]:
@@ -166,12 +166,34 @@ def systemd_checks(report):
                      'systemctl --user enable pi-broker.socket', optional=True)
 
 
+def docker_checks(report, home):
+    # RootlessKit is also the launcher's opt-in signal. Never acquire a
+    # lease, connect to a socket or start a service from diagnostics.
+    if not executable(Path('/usr/bin/rootlesskit')):
+        return
+    sys.path.insert(0, str(LIB.parent / 'zipline'))
+    helpers = ('zipline/docker.py', 'zipline/docker_forward.py', 'zipline/docker_shell.py',
+               'sandbox/docker_session.py', 'sandbox/docker_engine.py', 'sandbox/docker_inputs.py')
+    missing = [name for name in helpers if not (home / '.local/lib' / name).is_file()
+               or (home / '.local/lib' / name).resolve() != LIB.parent / name]
+    report.check(not missing, 'Docker helpers', 'restow bin: ' + ', '.join(missing), optional=True)
+    try:
+        from docker_shell import preflight
+        preflight('host')  # includes Restricted prerequisites plus slirp, nft and TUN
+    except ValueError as exc:
+        report.check(False, 'Optional Docker prerequisites', str(exc), optional=True)
+    except (ImportError, OSError, subprocess.SubprocessError):
+        report.check(False, 'Optional Docker prerequisites', 'check sandbox_docker provisioning', optional=True)
+    else:
+        report.check(True, 'Optional Docker prerequisites', '')
+
+
 def installation(report, home):
     packages = {
         'bin': ['.local/scripts/sandbox', '.local/scripts/zipline', '.local/lib/zipline/status.py',
-                '.local/lib/zipline/pi.zsh', '.local/lib/sandbox/policy.py', '.local/lib/sandbox/forward.py',
+                '.local/lib/sandbox/policy.py', '.local/lib/sandbox/forward.py',
                 '.local/lib/sandbox/toolchains.py',
-                '.local/lib/sandbox/clipboard.py', '.local/lib/sandbox/npm-prefetch.mjs', '.local/lib/sandbox/egress.py',
+                '.local/lib/sandbox/clipboard.py', '.local/lib/sandbox/egress.py',
                 '.local/lib/sandbox/workspace.lua', '.local/lib/sandbox/workspace.zsh']
                + ['.local/lib/zipline/' + name + '.sh' for name in
                   ('context', 'core', 'git', 'github', 'sandbox-agent', 'sync', 'tmux', 'ui', 'workspace', 'worktree')],
@@ -312,12 +334,18 @@ def runtimes(report, home, project):
         npm = ''
     report.check(npm, 'npm and npx', 'restore the npm manifest, library and executable CLIs under ~/.local/lib/node_modules/npm', detail=npm)
     try:
-        _, pins, _ = tools.pnpm()
+        _, pins, default, rejected = tools.pnpm()
     except (ValueError, OSError):
         pins = {}
-        report.check(False, 'Corepack paths', 'repair Corepack shims, cache metadata and pnpm/pnpx entry points')
-    report.check(pins, 'Corepack pnpm cache', 'install Corepack and cache required pnpm releases on the host',
-                 optional=True, detail=', '.join(sorted(pins)))
+        report.check(False, 'Corepack paths', 'repair Corepack shims or cache metadata; pnpm and pnpx disabled')
+    else:
+        if rejected:
+            report.check(False, 'Corepack paths', 'repair invalid cached pnpm releases: ' + ', '.join(rejected))
+        if default and default not in pins:
+            report.check(False, 'Corepack default', f'cache pnpm {default} or update the host default', optional=True)
+        if pins or not rejected:
+            report.check(pins, 'Corepack pnpm cache', 'install Corepack and cache required pnpm releases on the host',
+                         optional=True, detail=', '.join(sorted(pins)))
     if project is not None:
         try:
             manifest = json.loads(read_file(project / 'package.json'))
@@ -345,6 +373,7 @@ def main(args):
     report.section('Isolation', isolation, home)
     report.section('systemd', systemd_checks)
     report.section('Installation', installation, home)
+    report.section('Optional Docker', docker_checks, home)
     report.section('Runtimes', runtimes, home, Path(args[1]) if args else None)
     report.section('Pi versions', sdk_versions, home)
     print(f'{report.errors} failed, {report.warnings} warnings')

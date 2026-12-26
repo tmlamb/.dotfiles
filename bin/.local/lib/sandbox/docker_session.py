@@ -33,7 +33,7 @@ def start_time(pid):
     return Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[19]
 
 
-def start(session, owner, checkout, network, worker, *args, native=False):
+def start(session, owner, checkout, network, worker, *args):
     if not re.fullmatch('[a-f0-9]{32}', session) or network not in ('none', 'host'):
         raise ValueError('invalid Docker session or network')
     if owner <= 1 or Path(f'/proc/{owner}').stat().st_uid != os.getuid():
@@ -46,10 +46,9 @@ def start(session, owner, checkout, network, worker, *args, native=False):
         '--service-type=notify', '--unit', runtime + '.service',
         '-p', f'RuntimeDirectory={runtime}', '-p', 'RuntimeDirectoryMode=0700',
         '-p', 'KillMode=control-group', '-p', 'TimeoutStartSec=35s', '-p', 'TimeoutStopSec=3s',
-        # Native scopes count the containers' own tasks; VM scopes do not.
-        '-p', f'CPUQuota={100 * ENGINE_CPUS if native else 200}%',
-        '-p', f'MemoryMax={ENGINE_MEMORY_GIB}G' if native else 'MemoryMax=2560M',
-        '-p', f'TasksMax={ENGINE_TASKS if native else 128}',
+        '-p', f'CPUQuota={100 * ENGINE_CPUS}%',
+        '-p', f'MemoryMax={ENGINE_MEMORY_GIB}G',
+        '-p', f'TasksMax={ENGINE_TASKS}',
         '-p', 'UMask=0077', '-p', 'Restart=no',
         '--', '/usr/bin/python3', '-ISB', str(Path(worker).resolve(strict=True)),
         '--serve', str(owner), start_time(owner), network, scope, *args,

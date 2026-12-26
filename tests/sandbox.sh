@@ -34,7 +34,8 @@ export SANDBOX_SECRET=canary SSH_AUTH_SOCK="$fixture/private"
     checkout=$1 sibling=$2 host_home=$3
     private=${checkout%/*}/private
     [[ $PWD == "$checkout" && $4 == "--literal *" && -z $5 ]]
-    [[ $(git rev-parse --show-toplevel) == "$checkout" ]]
+    [[ $(git rev-parse --show-toplevel) == "$checkout" && ! -w .git && ! -w .git/config ]]
+    if touch .git/should-not-write 2>/dev/null; then exit 1; fi
     [[ ! -v SANDBOX_SECRET && ! -v SSH_AUTH_SOCK && ! -e /proc/self/fd/9 ]]
     [[ ! -e escape && ! -e ../private && ! -e "$private" && ! -e /proc/1/root"$private" ]]
     [[ ! -e "$sibling" && ! -e "$host_home/.pi/agent" && ! -e /run/user ]]
@@ -139,12 +140,14 @@ INSIDE
 fi
 mapfile -t versions <"$(dirname "$0")/../arch/pnpm.versions"
 ((${#versions[@]}))
+cached=()
 for version in "${versions[@]}"; do
     [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
     if [[ ! -f $HOME/.cache/node/corepack/v1/pnpm/$version/.corepack ]]; then
         printf 'SKIP  pnpm %s offline fixture (not cached)\n' "$version"
         continue
     fi
+    cached+=("$version")
     "${run[@]}" --workspace bash -s -- "$version" <"$(dirname "$0")/pnpm-workspace.sh"
     # The same workspace retains its store. Neither the agent nor another
     # checkout may see its sentinel at the same synthetic path.
@@ -153,6 +156,22 @@ for version in "${versions[@]}"; do
     "${run[@]}" test ! -e "$marker"
     "$launcher" --repo "$sibling" --workspace test ! -e "$marker"
 done
+# Hide a single cached release behind a disposable mount, never changing the
+# real installation. The healthy pin still works; the unavailable pin must
+# fail offline rather than switching to another approved version.
+if ((${#cached[@]} >= 2)); then
+    mkdir -m 700 "$fixture/optional-state"
+    bwrap --unshare-user --ro-bind / / --proc /proc --dev /dev --bind "$fixture" "$fixture" \
+        --bind "$fixture/optional-state" "$HOME/.local/state" \
+        --tmpfs "$HOME/.cache/node/corepack/v1/pnpm/${cached[0]}" -- \
+        "${run[@]}" --workspace bash -seu -- "${cached[0]}" "${cached[1]}" 2>"$fixture/optional-log" <<'INSIDE'
+        [[ ! -e /opt/corepack/v1/pnpm/$1 && ! -w /opt/corepack/v1/pnpm/$2 ]]
+        (cd "pnpm-$2" && [[ $(pnpm --version) == "$2" ]])
+        cd "pnpm-$1"
+        if pnpm --version; then exit 1; fi
+INSIDE
+    grep -Fq "skipped invalid pnpm releases: ${cached[0]}" "$fixture/optional-log"
+fi
 profile=$HOME/.pi/agent/settings.json
 if [[ ! -f $profile ]]; then profile=/dev/null; fi
 jq -e --slurpfile host "$profile" '

@@ -5,14 +5,41 @@ lib=$(dirname "$(realpath "${BASH_SOURCE[0]}")")
 source "$lib/core.sh"
 source "$lib/context.sh"
 
+# One tmux read for both grants and mode. The session environment pins the
+# original policy, but carries no checkout paths or serialized grant list.
+session_scope() {
+    local record scope digest
+    record=$(tmux display-message -pt "${TMUX_PANE:?}" '#{@zipline-workspace}:#{@zipline-sandbox}') || die 'cannot read sandbox scope'
+    scope=${record#*:}
+    [[ -n $scope ]] || die 'missing sandbox scope'
+    [[ ${record%%:*} == 1 ]] || die 'missing sandbox workspace marker; recreate the session'
+    if [[ -n ${ZIPLINE_SCOPE_ID:-} ]]; then
+        digest=$(printf %s "$scope" | sha256sum) || die 'cannot verify sandbox scope'
+        [[ ${digest%% *} == "$ZIPLINE_SCOPE_ID" ]] || die 'sandbox scope changed; recreate the Zipline session'
+    fi
+    printf %s "$scope"
+}
+
 main() {
     local mode=$1 scope fields network agent kind policy=null
     shift
+    case $mode in
+        --session-shell|--session-editor|--session-editor-shell|--session-agent|--pi-window)
+            [[ -n ${ZIPLINE_SCOPE_ID:-} ]] || die 'missing pinned sandbox policy'
+            scope=$(session_scope)
+            if [[ $mode != --pi-window ]]; then
+                mode=--${mode#--session-}
+                set -- "$scope" "$@"
+            fi ;;
+        --describe) ;;
+        *)
+            # Older explicit respawns must still match the pinned workspace.
+            if [[ -n ${ZIPLINE_SCOPE_ID:-} ]]; then
+                scope=$(session_scope)
+                [[ ${1:-} == "$scope" ]] || die 'sandbox scope changed; recreate the Zipline session'
+            fi ;;
+    esac
     if [[ $mode == --pi-window ]]; then
-        # Read the pinned scope from the newly created pane's session. Never
-        # interpolate repository names into tmux commands or shell source.
-        scope=$(tmux display-message -pt "${TMUX_PANE:?}" '#{@zipline-sandbox}') || die 'cannot read sandbox scope'
-        [[ -n $scope ]] || die 'missing sandbox scope'
         if jq -e '.policy.agent == "off"' <<<"$scope" >/dev/null; then
             tmux display-message -t "$TMUX_PANE" 'Zipline: agent disabled for this directory session'
             exit 1
@@ -50,7 +77,7 @@ main() {
         local access permission
         access=$(jq -er '.access | select(. == "read-only" or . == "read-write")' <<<"$policy") || die 'invalid directory access'
         permission=$(jq -er '.agent | select(. == "on" or . == "off")' <<<"$policy") || die 'invalid agent policy'
-        if [[ $permission == off && ( $mode == --manual || $mode == --agent ) ]]; then
+        if [[ $permission == off && $mode == --agent ]]; then
             die 'agent disabled for this directory session'
         fi
         args+=(--directory "$selected" --access "$access" --agent "$permission")
@@ -71,18 +98,6 @@ main() {
     [[ $current == "$scope" ]] || die 'sandbox scope changed; recreate the Zipline session'
     unset ZIPLINE_EDITOR_SHELL
     case $mode in
-        --manual)
-            agent=pi
-            args+=(--keep-cwd)
-            # A member's ancestors don't include the context directory. Let Pi
-            # read its instructions inside the sandbox, not in the host shell.
-            if [[ -n $context && $(pwd -P) != "$context" ]]; then
-                local arg include=true
-                for arg in "$@"; do
-                    case $arg in -nc|--no-context-files) include=false ;; esac
-                done
-                if [[ $include == true ]]; then set -- --append-system-prompt "$context/AGENTS.md" "$@"; fi
-            fi ;;
         --agent) agent=$1; shift ;;
         --shell|--editor-shell|--editor)
             args+=(--workspace --keep-cwd)
@@ -90,7 +105,7 @@ main() {
                 # Only ordinary single-worktree shells get the dormant socket.
                 # No Docker service, token or host CLI config in the environment.
                 local lease
-                if [[ $kind == repository && -z $context && -n ${TMUX:-} && -n ${TMUX_PANE:-} && -x /usr/bin/rootlesskit ]] &&
+                if [[ $mode == --shell && $kind == repository && -z $context && -n ${TMUX:-} && -n ${TMUX_PANE:-} && -x /usr/bin/rootlesskit ]] &&
                     lease=$(/usr/bin/python3 -ISB "$lib/docker_shell.py" --lease "$scope"); then
                     [[ $lease =~ ^[0-9a-f]{32}$ ]] || die 'invalid Docker lease'
                     args+=(--docker-session "$lease")
@@ -118,6 +133,9 @@ main() {
         set -m
         "$lib/../../scripts/sandbox" "${args[@]}" -- "$agent" "$@" || exit $?
         set +m
+        if [[ -n ${ZIPLINE_SCOPE_ID:-} ]]; then
+            exec /usr/bin/bash -p "$lib/sandbox-agent.sh" --session-editor-shell
+        fi
         exec /usr/bin/bash -p "$lib/sandbox-agent.sh" --editor-shell "$scope"
     fi
     exec "$lib/../../scripts/sandbox" "${args[@]}" -- "$agent" "$@"

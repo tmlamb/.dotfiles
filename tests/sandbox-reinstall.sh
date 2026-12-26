@@ -8,7 +8,10 @@ trap 'rm -rf -- "$fixture"' EXIT
 home=$fixture/second-user
 mkdir -p "$home/.dotfiles"
 # Only files known to Git, with current working-tree contents for local runs.
-git ls-files -z -- install stowdirs bin nvim pi pi-broker tmux zsh personal | tar -cf - --null -T - | tar -xf - -C "$home/.dotfiles"
+git ls-files -z -- install stowdirs bin nvim pi pi-broker tmux zsh personal |
+    while IFS= read -r -d '' path; do
+        if [[ -e $path || -L $path ]]; then printf '%s\0' "$path"; fi
+    done | tar -cf - --null -T - | tar -xf - -C "$home/.dotfiles"
 (
     cd "$home/.dotfiles"
     touch pi/.pi/agent/{auth,settings}.json
@@ -131,6 +134,12 @@ grep -q 'cannot set up isolated internet access' "$fixture/no-tun"
 run=("${outer[@]}" --dev-bind /dev/net/tun /dev/net/tun -- "$HOME/.local/scripts/sandbox")
 "${run[@]}" --workspace bash -ec 'cd /opt/workspace/nvim; [[ -s lua/tom/init.lua && ! -w lua/tom/init.lua && -s lsp/ts_ls.lua ]]'
 "${run[@]}" pi
+# A missing Pi installation blocks agent launches, not unrelated shell work.
+mv "$install/current-version" "$install/selector.saved"
+"${run[@]}" --workspace bash -ec '[[ ! -e /opt/pi ]]'
+if "${run[@]}" pi >"$fixture/error" 2>&1; then exit 1; fi
+grep -q 'managed Pi installation required' "$fixture/error"
+mv "$install/selector.saved" "$install/current-version"
 
 # An atomic host upgrade at the approved locations needs no launcher edit.
 # Check host lookup before exec, not just an eventual failure of the CLI.

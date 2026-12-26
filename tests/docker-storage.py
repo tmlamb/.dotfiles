@@ -3,7 +3,6 @@ import fcntl
 import hashlib
 import os
 from pathlib import Path
-import runpy
 import secrets
 import shutil
 import signal
@@ -12,15 +11,16 @@ import sys
 import tempfile
 import time
 
-engine = runpy.run_path(str(Path(__file__).with_name('docker-guest-engine.py')))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import native_engine as engine
 
 
 def serve(owner, started, policy, scope, root, checkout, prefix, kind):
-    vm = engine['Session'](owner, started, policy, scope)
+    vm = engine.Session(owner, started, policy, scope)
     work = Path(root) / vm.runtime.name
     work.mkdir()
     if kind == 'limited':
-        engine['launch'](vm, work, Path(checkout), Path(prefix), Path('native'), limited=True)
+        engine.launch(vm, work, Path(checkout), Path(prefix), limited=True)
         return
     # Only the service knows this parent. The engine can modify data, not
     # the lock or prior runtime record. Refuse overlap during cgroup teardown.
@@ -42,7 +42,7 @@ def serve(owner, started, policy, scope, root, checkout, prefix, kind):
         lock.flush()
         store = parent / 'data'
         store.mkdir(exist_ok=True)
-        engine['launch'](vm, work, Path(checkout), Path(prefix), Path('native'), store=store)
+        engine.launch(vm, work, Path(checkout), Path(prefix), store=store)
 
 
 def dispose(path):
@@ -97,7 +97,7 @@ def test(root, prefix, networked):
         work = root / unit
         clients[unit] = runtime
         try:
-            engine['start'](sid, os.getpid(), checkout, policy, __file__, root, checkout, prefix, kind, native=True)
+            engine.start(sid, os.getpid(), checkout, policy, __file__, root, checkout, prefix, kind)
         except subprocess.CalledProcessError:
             if busy and (work / 'busy').is_file():
                 clients.pop(unit)
@@ -126,11 +126,9 @@ def test(root, prefix, networked):
         if drain:
             # Whole-group stop need not give the daemon time to flush. Exercise
             # explicit SIGTERM separately, only in the test-owned service.
-            sys.path.insert(0, str(Path(__file__).resolve().parent))
-            from native_engine import service_process
             scope = Path((root / unit / 'one.scope').read_text().strip())
             assert scope.name == unit + '.service'
-            fd = service_process(scope, '/usr/bin/dockerd')
+            fd = engine.service_process(scope, '/usr/bin/dockerd')
             try:
                 signal.pidfd_send_signal(fd, signal.SIGTERM)
             finally:
@@ -259,6 +257,6 @@ if __name__ == '__main__':
         parser.add_argument('prefix', type=Path, nargs='?', default=Path('/usr'))
         args = parser.parse_args()
         prefix = args.prefix.resolve(strict=True)
-        for binary in ('rootlesskit', 'socat', 'busybox'):
+        for binary in ('rootlesskit', 'busybox'):
             assert os.access(prefix / 'bin' / binary, os.X_OK)
         test(Path(tempfile.mkdtemp(prefix='storage.', dir=Path.home())).resolve(), prefix, args.networked)

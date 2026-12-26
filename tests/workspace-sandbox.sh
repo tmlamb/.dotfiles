@@ -94,9 +94,19 @@ open_test_directory() (
     confirm_directory_policy() { jq -e '.class == "unknown" and .approval' <<<"$2" >/dev/null; }
     open_tmux_session "$plain" directory read-write on
 )
+# Roll back only the newly created placeholder on a synchronous setup error.
+if (setup_workspace_windows() { die 'simulated setup failure'; }; open_test_directory); then exit 1; fi
+if tmux has-session -t '=_agents' 2>/dev/null; then exit 1; fi
+tmux has-session -t '=bootstrap'
 open_test_directory
 scope=$(tmux show-options -qv -t _agents @zipline-sandbox)
 jq -e --arg path "$plain" '.kind == "directory" and .selected == $path and .worktrees == [] and .network == "none"' <<<"$scope" >/dev/null
+# Pane commands must not carry a second copy of the policy. Respawning a
+# startup pane goes through the same session lookup as a split or new window.
+for index in 1 2 3; do
+    start=$(tmux display-message -pt "_agents:$index" '#{pane_start_command}')
+    [[ $start == *--session-* && $start != *workspaces* && $start != *"$plain"* ]]
+done
 probe_shell _agents:3 "$plain" from-shell
 [[ $(tmux capture-pane -pt _agents:3 -S -) != *'sandbox: read-write directory'* ]]
 badge=$(tmux display-message -pt _agents:3 '#{E:status-right}')
@@ -110,10 +120,30 @@ if (handle_selected_dir "$fixture/other/.agents"); then exit 1; fi
 if (open_tmux_session "$plain" directory read-only off); then exit 1; fi
 [[ $(tmux show-options -qv -t _agents @zipline-sandbox) == "$scope" ]]
 tmux kill-session -t _agents
+# No dependency on this workstation's base-index 1 setting.
+tmux set-option -g base-index 0
 ZIPLINE_SANDBOX_NETWORK=host open_test_directory
-tmux send-keys -t _agents:3 "[[ \$ZIPLINE_SANDBOX_NETWORK == host && ! -e ../secret ]] && ! bash -c ': >/dev/tcp/127.0.0.1/$port' && touch networked" Enter
-wait_for _agents:3 "$plain/networked"
+tmux send-keys -t _agents:2 "[[ \$ZIPLINE_SANDBOX_NETWORK == host && ! -e ../secret ]] && ! bash -c ': >/dev/tcp/127.0.0.1/$port' && touch networked" Enter
+wait_for _agents:2 "$plain/networked"
+# Session option drift must block the default shell before any launch.
+tmux set-option -t _agents @zipline-sandbox "$scope"
+# Capture the default command's error in the fixture, not the dying PTY.
+entry=$(tmux show-options -qv -t _agents default-command)
+tmux new-window -d -t _agents -c "$plain" "$entry 2>scope-error"
+for _ in {1..60}; do
+    [[ ! -s $plain/scope-error ]] || break
+    sleep .05
+done
+grep -q 'sandbox scope changed' "$plain/scope-error"
+tmux set-option -wt _agents:2 remain-on-exit failed
+tmux respawn-pane -kt _agents:2
+for _ in {1..60}; do
+    [[ $(tmux display-message -pt _agents:2 '#{pane_dead}') != 1 ]] || break
+    sleep .05
+done
+[[ $(tmux display-message -pt _agents:2 '#{pane_dead_status}') == 1 ]]
 tmux kill-session -t _agents
+tmux set-option -g base-index 1
 mv "$plain" "$fixture/original"
 ln -s "$fixture/original" "$plain"
 if /usr/bin/bash -p "$lib/sandbox-agent.sh" --agent "$scope" true; then exit 1; fi
@@ -264,7 +294,13 @@ for _ in {1..60}; do
     [[ $(tmux capture-pane -pt "$picker") == *'workspace ['* ]] && break
     sleep .05
 done
-tmux send-keys -t "$picker" picker-target C-o
+tmux send-keys -t "$picker" picker-target
+# fzf updates the selected row asynchronously after receiving the query.
+for _ in {1..60}; do
+    [[ $(tmux capture-pane -pt "$picker") == *'workspace [1/'* ]] && break
+    sleep .05
+done
+tmux send-keys -t "$picker" C-o
 for _ in {1..60}; do
     [[ $(tmux capture-pane -pt "$picker") == *'directory permissions>'* ]] && break
     sleep .05
@@ -283,10 +319,8 @@ for _ in {1..100}; do
 done
 [[ $(tmux display-message -pt picker-target:2 '#{E:status-right}') == *'🔒 Restricted · RO · No agent'* ]]
 [[ $(tmux capture-pane -pt picker-target:2 -S -) != *'sandbox: read-only directory'* ]]
-for launch in --manual --agent; do
-    if /usr/bin/bash -p "$lib/sandbox-agent.sh" "$launch" "$policy_scope" true 2>"$fixture/error"; then exit 1; fi
-    grep -Fq 'agent disabled' "$fixture/error"
-done
+if /usr/bin/bash -p "$lib/sandbox-agent.sh" --agent "$policy_scope" true 2>"$fixture/error"; then exit 1; fi
+grep -Fq 'agent disabled' "$fixture/error"
 tmux kill-session -t picker-target
 "$lib/../../scripts/sandbox" --workspace --directory "$fixture/roots/picker-target" --access read-only --agent off true 2>"$fixture/direct"
 grep -Fq "sandbox: read-only directory $fixture/roots/picker-target | agent off" "$fixture/direct"
@@ -387,7 +421,7 @@ quit_editor() {
     done
     [[ $(tmux display-message -pt "$pane" '#{E:status-right}') == *'🔒 Restricted'* ]]
     tmux send-keys -t "$pane" C-d
-    tmux send-keys -t "$pane" "[[ -o ignoreeof && ! -v WAYLAND_DISPLAY ]] && bash probe && touch $marker" Enter
+    tmux send-keys -t "$pane" "[[ -o ignoreeof && ! -v WAYLAND_DISPLAY && ! -v DOCKER_HOST && ! -e /run/agent/docker.sock ]] && bash probe && touch $marker" Enter
     wait_for "$pane" "$tree/$marker"
 }
 quit_editor first-topic:1 "$a" after-quit
@@ -410,9 +444,14 @@ wait_for first-topic:3 "$a/installed"
 
 jq -n --arg a "$a" --arg b "$b" '{version:1,type:"context",name:"pair",branch:"topic",repos:([$a,$b]|map({repo_root:sub("/topic$";""),worktree_dir:.}))}' >"$ctx/.zipline.json"
 touch "$ctx/AGENTS.md"
+# The same worktree now belongs to a broader context. Existing panes are
+# untouched but selecting the worktree must not silently reuse the old scope.
+if (open_tmux_session "$a"); then exit 1; fi
 open_tmux_session "$ctx"
 probe_editor pair:2 "$a" context-first
 probe_editor pair:3 "$b" context-second
+if reason=$(session_editors_clean pair); then exit 1; fi
+[[ $reason == *'close sandboxed Neovim first'* ]]
 quit_editor pair:2 "$a" first-quit
 quit_editor pair:3 "$b" second-quit
 wait_for_name pair:2 first
@@ -425,10 +464,20 @@ tmux send-keys -t pair:4 'fc -ln 1 > ../first/topic/history.context && touch ../
 wait_for pair:4 "$a/context.ready"
 [[ -s $a/history.context ]]
 if grep -Fq "$history_marker" "$a/history.context"; then exit 1; fi
-(ZIPLINE_SANDBOX=agent; load_config; [[ $ZIPLINE_SANDBOX == true ]])
+for legacy in agent true; do
+    if (ZIPLINE_SANDBOX=$legacy; load_config) 2>"$fixture/error"; then exit 1; fi
+    grep -Fq 'set ZIPLINE_SANDBOX=workspace' "$fixture/error"
+done
 if (ZIPLINE_EDITOR='nvim; false'; load_config); then exit 1; fi
 if (ZIPLINE_SANDBOX_FORWARD='abc'; load_config); then exit 1; fi
 if (open_tmux_session "$fixture"); then exit 1; fi
+# A renamed session still owns all members, not just the current pane paths.
+tmux kill-window -t pair:3
+pair_id=$(context_session_id "$ctx")
+tmux rename-session -t pair renamed-pair
+[[ $(context_session_id "$ctx") == "$pair_id" ]]
+worktree_in_use "$b"
+tmux rename-session -t renamed-pair pair
 tmux new-session -ds second-topic -c "$b" /usr/bin/sleep 90
 if (open_tmux_session "$b"); then exit 1; fi
 # Membership changes must block new panes rather than widen the original grant.

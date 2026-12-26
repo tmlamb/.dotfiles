@@ -69,7 +69,7 @@ def acquire(server, pane, scope, worker, *args, preflight=None):
              ';', 'set-option', '-t', sid, '@zipline-docker', token + ':' + key)
         try:
             start(token, pid, checkout, network, worker, server, sid, checkout,
-                  str(device), str(inode), *args, native=True)
+                  str(device), str(inode), *args)
         except subprocess.CalledProcessError as error:
             # A failed first launch has no reusable engine.
             if not record and tmux(server, 'show-options', '-qv', '-t', sid, '@zipline-docker') == token + ':' + key:

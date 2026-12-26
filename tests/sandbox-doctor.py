@@ -16,6 +16,7 @@ from unittest.mock import patch
 BIN = Path(__file__).resolve().parents[1] / 'bin/.local'
 sys.path.insert(0, str(BIN / 'lib/sandbox'))
 import doctor
+import toolchains
 
 
 class DoctorFixture(unittest.TestCase):
@@ -37,6 +38,37 @@ class DoctorFixture(unittest.TestCase):
 
 
 class InstalledDoctorTest(DoctorFixture):
+    def test_optional_tool_failure_does_not_substitute_system_binaries(self):
+        # Exercise the launcher's real read-only data mounts with fake system
+        # alternatives that would succeed if PATH fell through to /usr/bin.
+        names = ('nvim', 'pnpm', 'pnpx')
+        system = ['/usr/bin/' + name for name in names]
+        with (patch.object(toolchains.Toolchains, 'neovim', side_effect=ValueError),
+              patch.object(toolchains.Toolchains, 'pnpm', side_effect=OSError),
+              patch('os.path.lexists', side_effect=system.__contains__),
+              contextlib.redirect_stderr(io.StringIO()) as warnings):
+            args = toolchains.grants(Path.home(), 'workspace')
+        fds = [int(args[i+1]) for i, arg in enumerate(args) if arg in ('--ro-bind-data', '--ro-bind-fd')]
+        for fd in fds:
+            self.addCleanup(os.close, fd)
+        result = subprocess.run([
+            '/usr/bin/bwrap', '--unshare-all', '--die-with-parent', '--clearenv', '--new-session',
+            '--ro-bind', '/usr/lib', '/usr/lib', '--symlink', 'usr/lib', '/lib64',
+            '--ro-bind', '/usr/bin/bash', '/usr/bin/sh',
+            *(arg for path in system for arg in ('--ro-bind', '/usr/bin/true', path)),
+            '--setenv', 'PATH', '/opt/nvim/bin:/opt/node/bin:/usr/bin', *args, '--remount-ro', '/',
+            '--', '/usr/bin/sh', '-ec', '''
+                for name in nvim pnpm pnpx; do
+                    /usr/bin/"$name"
+                    if "$name"; then exit 1; else test $? = 127; fi
+                done
+            '''
+        ], pass_fds=fds, capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for name in names:
+            self.assertIn(name, warnings.getvalue())
+            self.assertIn(name + ' disabled', result.stderr)
+
     def test_entrypoint_is_read_only_and_ignores_project_code(self):
         # This intentionally incomplete, non-/home account must report blockers
         # without creating state, running hooks or inspecting account secrets.
@@ -104,8 +136,18 @@ class DoctorTest(DoctorFixture):
         _, output = self.probe(doctor.runtimes, self.home, self.project)
         self.assertIn('FAIL  Corepack paths', output)
         self.assertIn('FAIL  Project pnpm 10.2.0', output)
+        # Removing the bad link restores this release. A different corrupt
+        # release must not invalidate the recovered project pin.
         entry.unlink()
         entry.touch()
+        other = file('.cache/node/corepack/v1/pnpm/11.0.0/.corepack', 'PRIVATE_CANARY')
+        default = file('.cache/node/corepack/lastKnownGood.json', '{"pnpm":"11.0.0"}')
+        _, output = self.probe(doctor.runtimes, self.home, self.project)
+        self.assertIn('invalid cached pnpm releases: 11.0.0', output)
+        self.assertIn('PASS  Project pnpm 10.2.0', output)
+        self.assertIn('WARN  Corepack default', output)
+        other.unlink()
+        default.unlink()
         self.manifest.write_text('{"packageManager":"npm@11.0.1"}')
         report, _ = self.probe(doctor.runtimes, self.home, self.project)
         self.assertEqual(report.errors, 0)

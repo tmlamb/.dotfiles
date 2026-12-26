@@ -63,7 +63,7 @@ def test_session():
             launch('--workspace', *grant, 'true', reject=mismatch)
             launch(*args, 'true', repo=sibling, reject=mismatch)
             launch(*grant, 'true', reject=b'single checkout workspace')
-            launch('--prefetch-npm', *grant, reject=b'single checkout workspace')
+            launch('--prefetch-npm', *grant, reject=b'unknown option: --prefetch-npm')
             launch('--workspace', '--docker-session', '../bad', 'true', reject=b'expected one Docker')
             endpoint.chmod(0o755)
             launch(*args, 'true', reject=mismatch)

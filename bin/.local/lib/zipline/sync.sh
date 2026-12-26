@@ -3,7 +3,13 @@ fetch_origin() {
 }
 
 worktree_in_use() {
-    local dir="$1" pane
+    local dir="$1" pane scopes
+    # Every member remains live even after its editor closes, and a session
+    # rename does not revoke grants. An incomplete scope cannot prove safety.
+    if scopes=$(tmux list-sessions -F '#{@zipline-sandbox}' 2>/dev/null); then
+        jq -es --arg path "$dir" 'all(.[]; (.worktrees | type == "array" and index($path) == null))' \
+            <<<"$scopes" >/dev/null 2>&1 || return 0
+    fi
     tmux has-session -t="$(session_name_for_dir "$dir")" 2>/dev/null && return 0
     while IFS= read -r pane; do
         [[ "$pane" == "$dir" || "$pane" == "$dir/"* ]] && return 0

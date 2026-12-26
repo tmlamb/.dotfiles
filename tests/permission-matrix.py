@@ -25,14 +25,13 @@ def check_descriptors(role):
 
 def check(role, tree, host, outside):
     check_descriptors(role)
-    assert role in ('pi', 'pi-networked', 'shell', 'editor', 'post-editor', 'networked', 'prefetch',
+    assert role in ('pi', 'pi-networked', 'shell', 'editor', 'post-editor', 'networked',
                     'forwarded', 'context', 'directory-ro', 'directory-rw', 'directory-networked')
     pi = role in ('pi', 'pi-networked')
-    prefetch = role == 'prefetch'
-    workspace = not (pi or prefetch)
-    network = role in ('networked', 'pi-networked', 'prefetch', 'directory-networked')
+    workspace = not pi
+    network = role in ('networked', 'pi-networked', 'directory-networked')
     clipboard = role in ('editor', 'post-editor')
-    home = Path('/tmp' if prefetch else '/home/agent')
+    home = Path('/home/agent')
     cache = Path('/var/cache/agent')
     agent = Path('/var/lib/pi-agent')
     runtime = Path('/run/agent')
@@ -69,7 +68,7 @@ def check(role, tree, host, outside):
     # substitute the host's global npm installation for the approved runtime.
     for tool in ('node', 'npm', 'npx'):
         assert shutil.which(tool) == '/opt/node/bin/' + tool, (role, tool)
-    if not prefetch and Path('/opt/corepack').exists():
+    if Path('/opt/corepack').exists():
         for tool in ('pnpm', 'pnpx'):
             assert shutil.which(tool) == '/opt/node/bin/' + tool, (role, tool)
     assert not any(path.startswith(host + '/') for path in os.get_exec_path()), role
@@ -82,9 +81,8 @@ def check(role, tree, host, outside):
         assert not os.path.lexists(file), (role, file)
 
     for file, allowed in (('/opt/workspace', workspace), ('/opt/pi', pi), ('/opt/pi-profile', pi),
-                          ('/opt/package-lock.json', prefetch), ('/opt/npm-prefetch.mjs', prefetch),
                           ('/etc/resolv.conf', network), ('/etc/ssl/cert.pem', network),
-                          ('/home/agent', not prefetch), (agent, pi), (tree, not prefetch)):
+                          (home, True), (agent, pi), (tree, True)):
         assert os.path.lexists(file) == allowed, (role, file)
         if allowed and str(file).startswith(('/opt/', '/etc/')):
             assert not os.access(file, os.W_OK), (role, file)
@@ -107,7 +105,7 @@ def check(role, tree, host, outside):
     # Audit every writable mount, including unexpected ones outside known paths.
     writable = {'/proc', '/tmp', '/run', '/dev', '/dev/pts', '/dev/null', '/dev/zero',
                 '/dev/full', '/dev/random', '/dev/urandom', '/dev/tty', str(cache), str(home)}
-    if not prefetch and not read_only:
+    if not read_only:
         writable.update(map(str, members))
     if pi:
         writable.add(str(agent))
@@ -115,20 +113,16 @@ def check(role, tree, host, outside):
     # their destination prefixes, not by a snapshot of today's plugin versions.
     readonly = {'/', '/usr', '/usr/local', '/etc/passwd', '/etc/group', '/etc/hosts',
                 '/etc/nsswitch.conf', '/opt/node/bin/node', '/opt/node/lib/node_modules/npm'}
-    profiles = []
+    profiles = ['/opt/corepack/', '/opt/node/lib/node_modules/corepack/']
     if network:
         readonly.update(('/etc/resolv.conf', '/etc/ssl/cert.pem'))
-    if prefetch:
-        readonly.update(('/opt/package-lock.json', '/opt/npm-prefetch.mjs'))
-    else:
-        profiles.extend(('/opt/corepack/', '/opt/node/lib/node_modules/corepack/'))
     if pi:
         readonly.update(('/opt/pi/release', '/opt/pi-broker/extension.ts'))
         profiles.append('/opt/pi-profile/')
     if workspace:
         profiles.extend(('/opt/nvim/', '/opt/workspace/'))
-        if not directory:
-            readonly.update(str(member / '.git') for member in members)
+    if not directory:
+        readonly.update(str(member / '.git') for member in members)
     if clipboard or context:
         for member in members:
             bare = member.parent / '.bare'
@@ -169,15 +163,13 @@ def check(role, tree, host, outside):
         mounted.add(str(unread))
     assert endpoints == mounted, (role, endpoints)
     assert actual == writable, (role, 'writable mount mismatch', actual ^ writable)
-    if workspace and not directory:
-        for member in members:
+    assert Path.cwd() == (context or tree), role
+    for member in members:
+        if not directory:
             assert (member / '.git').exists() and not os.access(member / '.git', os.W_OK), role
-    if not prefetch:
-        assert Path.cwd() == (context or tree), role
-        for member in members:
-            assert os.access(member, os.W_OK) == (not read_only), (role, member)
-            if not read_only:
-                (member / ('matrix-' + role)).touch()
+        assert os.access(member, os.W_OK) == (not read_only), (role, member)
+        if not read_only:
+            (member / ('matrix-' + role)).touch()
     for directory in (home, cache):
         (directory / ('matrix-' + role)).touch()
     if pi:

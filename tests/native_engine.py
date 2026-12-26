@@ -1,19 +1,15 @@
-"""Synthetic-only live binds, storage overrides and app relay for engine comparisons."""
+"""Rootless Docker acceptance worker with synthetic binds and optional test storage."""
 import os
 import sys
 from contextlib import contextmanager
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'bin/.local/lib/sandbox'))
-from docker_engine import BIND, DAEMON, HANDSHAKE, bootstrap, channel, listener
+from docker_engine import BIND, bootstrap, channel, listener, wait_ready
+from docker_session import Session, start
 from docker_inputs import pinned, project_fds
 
 LIVE_FIXTURE = object()
-ACTIVATE = 'count = 2\n' + HANDSHAKE + r'''
-relay = subprocess.Popen(['/socat', '-t', '60', 'ACCEPT-FD:0,fork', 'TCP4:127.0.0.1:3000'], stdin=fds[1])
-required.add(relay.pid)
-os.close(fds[1])
-''' + DAEMON
 
 
 def service_process(scope, executable):
@@ -49,11 +45,11 @@ def live_fd(checkout):
 
 
 @contextmanager
-def listeners(endpoint, ports, checkout, grants):
+def listeners(endpoint, checkout, grants):
     info = checkout.stat()
     inputs = live_fd(checkout) if grants is LIVE_FIXTURE else project_fds(checkout, (info.st_dev, info.st_ino))
-    with inputs as (paths, sources), listener(ports, 'app.sock') as app:
-        with listener(endpoint, 'engine.sock') as engine, channel(engine, sources, app) as channels:
+    with inputs as (paths, sources), listener(endpoint, 'forward.sock') as bridge:
+        with listener(endpoint, 'engine.sock') as engine, channel(engine, sources, bridge) as channels:
             yield paths, channels
 
 
@@ -63,10 +59,18 @@ def launch(session, work, checkout, prefix, *, grants=None, store=None, limited=
         storage = ['--bind', store, '/var/lib/docker']
     elif limited:
         storage = ['--size', str(64 << 20), '--tmpfs', '/var/lib/docker']
-    ports = session.runtime / 'ports'
-    ports.mkdir()
-    (work / f'ports-{checkout.name}').symlink_to(ports)
-    with listeners(session.endpoint, ports, checkout, grants) as (targets, channels):
+    with listeners(session.endpoint, checkout, grants) as (targets, channels):
         bootstrap(session, prefix, targets, channels, storage=storage,
-                  log=work / f'{checkout.name}.log', network_log=work / f'{checkout.name}-slirp.log',
-                  extra=['--ro-bind', prefix / 'bin/socat', '/socat'], activate=ACTIVATE)
+                  log=work / f'{checkout.name}.log', network_log=work / f'{checkout.name}-slirp.log')
+    wait_ready(session)
+    cgroup = Path('/proc/self/cgroup').read_text().strip().split(':', 2)[2]
+    (work / f'{checkout.name}.scope').write_text('/sys/fs/cgroup' + cgroup + '\n')
+    session.serve()
+
+
+if __name__ == '__main__':
+    if sys.argv[1] == '--serve':
+        launch(Session(*sys.argv[2:6]), *map(Path, sys.argv[6:]), grants=LIVE_FIXTURE)
+    else:
+        token, owner, checkout, network, prefix = sys.argv[1:]
+        start(token, int(owner), checkout, network, __file__, os.getcwd(), checkout, prefix)

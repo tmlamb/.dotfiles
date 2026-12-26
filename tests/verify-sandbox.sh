@@ -35,7 +35,7 @@ portable() (
     for file in install stowdirs bin/.local/scripts/{sandbox,zipline} "$lib"/*.sh tests/*.sh; do
         bash -n "$file"
     done
-    check 'Zsh manual Pi launcher' zsh -fn "$lib/pi.zsh"
+    check 'Workspace Zsh profile' zsh -fn bin/.local/lib/sandbox/workspace.zsh
     # Check shared library variables in the complete Zipline entry point.
     check 'ShellCheck: Zipline and its libraries' shellcheck -s bash -ax -P "$lib" bin/.local/scripts/zipline
     check 'ShellCheck: sandbox and tests' shellcheck -s bash -x -P tests -P "$lib" \
@@ -66,8 +66,8 @@ check 'Resource limits, policy failures, simultaneous startup, corrupt state and
 check 'Zipline Docker grants, shared engine, detach, recovery and revocation' python3 -ISB tests/zipline-docker.py
 check 'Docker live worktree, read-only Git metadata, outside sockets and substitution' python3 -ISB tests/docker-inputs.py
 check 'Docker supervisor: interrupted startup, owner loss, helper and supervisor crashes, revocation' python3 -ISB tests/docker-supervisor.py
-check 'Zipline contexts, manual Pi launches and terminal lifecycle' bash tests/zipline-sandbox.sh
-check 'Permission matrix: initial descriptors, shells, multi-repo context and npm prefetch' bash tests/sandbox-permissions.sh
+check 'Zipline contexts, session identity and terminal lifecycle' bash tests/zipline-sandbox.sh
+check 'Permission matrix: initial descriptors, shells and multi-repo context' bash tests/sandbox-permissions.sh
 check 'Workspace shell, history, network grants, npm lifecycle and tmux panes' bash tests/workspace-sandbox.sh
 check 'Neovim TypeScript diagnostics, completion and live edits' bash tests/workspace-editor.sh
 check 'Neovim clipboard and editor/post-editor permission matrix on headless Wayland' bash tests/workspace-clipboard.sh

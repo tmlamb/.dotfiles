@@ -15,7 +15,7 @@ Both commands are previews. Append `--apply` to the step you want to perform. `.
 
 ## Sandbox
 
-Run `zipline` and choose a directory, worktree or context for a **new** session. The initial picker starts in **Restricted** mode. Press **Tab** to cycle through **Networked** (sandbox with [filtered IPv4 internet access](docs/sandbox.md#networked-mode)), **Host** (unsandboxed) and back to **Restricted**. On an ordinary directory, **Ctrl-O** chooses file and agent permissions. **Enter** uses [safe defaults](docs/sandbox.md#ordinary-directory-checks), including read-only access without an agent for host configuration. In sandbox modes, Neovim, Zsh and optional Pi run in Bubblewrap against the same live files. Only the agent pane gets the inference broker. For direct commands outside the picker, `ZIPLINE_SANDBOX=agent` (or `true`) keeps the editor and shell on the host. Both modes default to no general network access. Install `bin`, `tmux` and `pi-broker`, reload tmux and start the user socket. Run `sandbox doctor` for a read-only [host preflight](docs/sandbox.md#host-preflight), or `sandbox doctor --project .` to also check the project's npm or pnpm pin. See [setup, offline installs and security limits](docs/sandbox.md) before use.
+Run `zipline` and choose a directory, worktree or context for a **new** session. The initial picker starts in **Restricted** mode. Press **Tab** to cycle through **Networked** (sandbox with [filtered IPv4 internet access](docs/sandbox.md#networked-mode)), **Host** (unsandboxed) and back to **Restricted**. On an ordinary directory, **Ctrl-O** chooses file and agent permissions. **Enter** uses [safe defaults](docs/sandbox.md#ordinary-directory-checks), including read-only access without an agent for host configuration. In sandbox modes, Neovim, Zsh and optional Pi run in Bubblewrap against the same live files. Only the agent pane gets the inference broker. Direct commands outside the picker default to Host. Set `ZIPLINE_SANDBOX=workspace` to sandbox all panes, with no general network access by default. Install `bin`, `tmux` and `pi-broker`, reload tmux and start the user socket. Run `sandbox doctor` for a read-only [host preflight](docs/sandbox.md#host-preflight), or `sandbox doctor --project .` to also check the project's npm or pnpm pin. See [setup, offline installs and security limits](docs/sandbox.md) before use.
 
 After optional provisioning, regular single-worktree Zipline shells have [rootless Docker](docs/sandbox.md#docker-and-compose) automatically. The first socket connection starts the isolated engine. Use `prefix F` to forward a Docker TCP port to workstation loopback, then Ctrl-C in that window to revoke it. Images and volumes are temporary; the workstation daemon is not shared.
 
@@ -23,7 +23,7 @@ Update managed Pi from an idle host terminal with `pi-update`. If you already us
 
 ## Zipline
 
-`zipline` (`zl` in Zsh) opens directories, Git worktrees and multi-repository contexts in tmux. Run `zl help` for commands. Install the `bin` Stow package to get the launcher and its Bash libraries together. Requires Bash 4+, Git, jq, fzf and tmux with `base-index 1`. GitHub CLI is only needed to populate the GitHub repository picker.
+`zipline` (`zl` in Zsh) opens directories, Git worktrees and multi-repository contexts in tmux. Run `zl help` for commands. Install the `bin` Stow package to get the launcher and its Bash libraries together. Requires Bash 4+, Git, jq, fzf and tmux. Zipline uses pane IDs rather than assuming a particular first window number. GitHub CLI is only needed to populate the GitHub repository picker.
 
 In an agent-enabled sandboxed Zipline session, **prefix then Ctrl-P** opens a new sandboxed Pi window with the same directory, worktree or context. Use `/resume` in Pi to choose a saved conversation. `prefix p` always selects the previous window.
 
@@ -44,9 +44,9 @@ npm run typecheck
 - `zl worktree`: select a worktree. **Ctrl-N** adds a worktree; **Ctrl-N** again creates a branch.
 - **Ctrl-E** in the workspace picker: edit the current context when launched from its directory or a member worktree. `zl context` manages the current or associated context, or creates one. Explicit actions: `new`, `list`, `add`, `remove`, `archive`, `restore`, `delete`. Removing a repository only removes its membership.
 - **Archive context** or `zl context archive`: hide the directory from the workspace picker without deleting files or worktrees. Archived contexts remain in `zl context list`. Choose **Restore context** or run `zl context restore` to show the directory again.
-- **Archive** and **Delete** warn before closing the context’s own tmux session, including all its windows. Closing it returns you to your previously viewed session (or the most recently active remaining session). Zipline checks local Neovim buffers in that session using the standard Linux RPC sockets. If there are unsaved buffers or a check fails, the session stays open. Archive still hides the directory; Delete stops before removing files. Other editors and unsaved changes in other sessions are not checked.
+- **Archive** and **Delete** warn before closing the context’s own tmux session, including all its windows. Closing it returns you to your previously viewed session (or the most recently active remaining session). Close a sandboxed context session before deleting it. Sandboxed Neovim uses a private socket, so close the editor before asking Zipline to close that session. For Host sessions, Zipline checks Neovim buffers using the standard Linux RPC sockets. If there are unsaved buffers or a check fails, the session stays open. Archive still hides the directory; Delete stops before removing files. Other editors and unsaved changes in other sessions are not checked.
 - **Delete context** or `zl context delete`: after confirmation, remove Zipline’s generated files and each unshared worktree whose files are clean and whose HEAD is reachable from a freshly fetched `origin` branch. Uncommitted, untracked, or ignored files, local-only commits, or failed checks trigger a warning and keep that worktree. Git branches and unrelated files in the context directory are preserved.
-- `zl sync`: fetch and prune `origin` for the current worktree or all worktrees in the current context. Active tmux worktrees and dirty worktrees are fetch-only, even on manual sync. Contexts use the matching `origin` branch; standalone sync requires a configured origin upstream. Diverged histories are not merged.
+- `zl sync`: fetch and prune `origin` for the current worktree or all worktrees in the current context. Active tmux worktrees and dirty worktrees are fetch-only, even on manual sync. This includes every member of an open sandbox context, even after its editor window closes. Contexts use the matching `origin` branch; standalone sync requires a configured origin upstream. Diverged histories are not merged.
 
 `zl context new` prompts for a directory name, repositories, then one shared branch (defaults to the directory name). Zipline reuses existing worktrees or checks out the branch in a directory with `/` replaced by `-`. Only missing branches start from the default branch. `zl context add` uses the same shared branch without prompting.
 
@@ -60,7 +60,7 @@ ZIPLINE_EDITOR=vim
 ZIPLINE_AGENT=pi
 ZIPLINE_SANDBOX=false           # direct commands only; picker always starts Restricted
 # ZIPLINE_SANDBOX_FORWARD=3000   # optional: workspace shell to host loopback
-ZIPLINE_SANDBOX_NETWORK=none    # host explicitly shares unrestricted networking
+ZIPLINE_SANDBOX_NETWORK=none    # host selects filtered internet in workspace mode
 ZIPLINE_ROOTS=("$HOME" "$HOME/personal" "$HOME/work" "$ZIPLINE_WORKSPACES" "$ZIPLINE_WORKSPACES/learn" "$HOME/.dotfiles")
 ```
 

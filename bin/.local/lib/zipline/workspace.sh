@@ -50,7 +50,7 @@ render_workspaces() {
         FILENAME == "-" {
             label = ($2 == ENVIRON["ZIPLINE_CURRENT_SESSION"] ? " \033[2m(current)\033[0m" : "")
             if ($4 == 1) mode = ($5 ~ /"network":"host"/ ? "networked" : "restricted")
-            else mode = ($5 ? "agent" : "host")
+            else mode = ($5 ? "legacy" : "host")
             if ($4 == 1 && $5 ~ /"kind":"directory"/ && $5 ~ /"policy":/) {
                 mode = mode ":" ($5 ~ /"access":"read-only"/ ? "read-only" : "read-write")
                 mode = mode ":" ($5 ~ /"agent":"off"/ ? "off" : "on")
@@ -92,7 +92,7 @@ workspace_footer() {
         restricted) printf '\033[1;32m🔒 Restricted\033[0m\n'; return ;;
         networked)  printf '\033[1;33m🌐 Networked\033[0m\n'; return ;;
         host)       printf '\033[1;31m🔴 Host\033[0m\n'; return ;;
-        agent)      printf '\033[1;31m🔴 Host (agent sandboxed)\033[0m\n'; return ;;
+        legacy)     printf '\033[1;31m🔴 Legacy session (recreate)\033[0m\n'; return ;;
         dir) mode=$(<"$ZIPLINE_SNAPSHOT.mode") || return 1 ;;
         *) return 0 ;;
     esac

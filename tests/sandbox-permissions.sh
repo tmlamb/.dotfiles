@@ -1,5 +1,5 @@
 #!/usr/bin/bash
-# Shell and downloader rows; the real Pi and editor tests exercise the other rows.
+# Shell and context rows; the real Pi and editor tests exercise the other rows.
 set -euo pipefail
 umask 077
 cd "$(dirname "$0")/.."
@@ -53,21 +53,10 @@ states+=("$ctx_state")
 for path in "$a" "$b" "$ctx_state/workspace/home" "$ctx_state/workspace/cache"; do
     [[ -f $path/matrix-context ]]
 done
-# Append instrumentation to a private copy of the fixed downloader, never to
-# the live helper. An empty lock exercises the real path without registry I/O.
-printf '%s\n' '{"lockfileVersion":3,"packages":{}}' >"$tree/package-lock.json"
+# Modify only a private copy of the launcher.
 mkdir -p "$fixture/bin/"{scripts,lib/sandbox}
 cp "$launcher" "$fixture/bin/scripts/"
-cp bin/.local/lib/sandbox/{policy.py,toolchains.py,egress.py,npm-prefetch.mjs} "$fixture/bin/lib/sandbox/"
-python3 -ISB - "$tree/matrix.py" >>"$fixture/bin/lib/sandbox/npm-prefetch.mjs" <<'PY'
-import json, pathlib, sys
-probe = json.dumps(pathlib.Path(sys.argv[1]).read_text())
-print("\nimport { execFileSync } from 'node:child_process';")
-print("execFileSync('/usr/bin/python3', ['-ISB', '-c', " + probe + ", 'prefetch'], {stdio: 'inherit'});")
-PY
-"$fixture/bin/scripts/sandbox" --repo "$tree" --prefetch-npm
-[[ -f $state/workspace/cache/matrix-prefetch && ! -e $state/workspace/home/matrix-prefetch ]]
-[[ ! -e $state/home && ! -e $state/agent && ! -e $tree/matrix-prefetch ]]
+cp -R bin/.local/lib/sandbox/. "$fixture/bin/lib/sandbox/"
 
 # Negative control: grant an empty fixture file under an otherwise unremarkable
 # name in the disposable policy only. A failed launch is not a passing audit.
@@ -80,8 +69,8 @@ anchor = '--ro-bind /usr /usr'
 assert text.count(anchor) == 1
 launcher.write_text(text.replace(anchor, anchor + ' --ro-bind "$MATRIX_FILE" /opt/unexpected'))
 PY
-if MATRIX_FILE=$fixture/matrix-private "$fixture/bin/scripts/sandbox" --repo "$tree" --prefetch-npm >"$fixture/log" 2>&1; then
+if MATRIX_FILE=$fixture/matrix-private "$fixture/bin/scripts/sandbox" --repo "$tree" --workspace python3 -ISB matrix.py shell >"$fixture/log" 2>&1; then
     echo 'Permission audit accepted an unexpected file mount' >&2
     exit 1
 fi
-grep -Fq "AssertionError: ('prefetch', 'unexpected read-only mount', '/opt/unexpected')" "$fixture/log"
+grep -Fq "AssertionError: ('shell', 'unexpected read-only mount', '/opt/unexpected')" "$fixture/log"

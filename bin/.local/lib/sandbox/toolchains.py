@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import sys
 
 
 VERSION = r'[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}'
@@ -38,7 +39,7 @@ class Toolchains:
         self.mounts = set(mount_points())
         self.checked = {}
 
-    def check(self, path, *, directory=False, executable=False):
+    def check(self, path, *, directory=False, executable=False, recursive=True):
         # Stop at the approved base. A separately mounted home is fine, a
         # mount over a tool or anywhere inside a recursive bind is not.
         base = self.home if path.is_relative_to(self.home) else Path('/usr')
@@ -53,7 +54,7 @@ class Toolchains:
                     or info.st_uid != owner or info.st_mode & 0o022):
                 raise ValueError(f'unsafe link, mount or permissions at {current}')
         if directory:
-            if not stat.S_ISDIR(info.st_mode) or any(m.is_relative_to(path) for m in self.mounts):
+            if not stat.S_ISDIR(info.st_mode) or (recursive and any(m.is_relative_to(path) for m in self.mounts)):
                 raise ValueError(f'invalid runtime directory or nested mount at {path}')
         elif not stat.S_ISREG(info.st_mode) or (executable and not os.access(path, os.X_OK)):
             raise ValueError(f'invalid runtime file at {path}')
@@ -99,40 +100,52 @@ class Toolchains:
         self.check(root / 'lib/cli.js')
         return root, self.package(root, 'npm')
 
+    def pnpm_release(self, entry):
+        self.check(entry, directory=True)
+        if not os.path.lexists(entry / '.corepack'):
+            return False  # incomplete download, not an installed release
+        data = self.metadata(entry / '.corepack')
+        locator = data.get('locator')
+        bins = data.get('bin')
+        if (self.package(entry, 'pnpm') != entry.name or not isinstance(locator, dict)
+                or locator.get('name') != 'pnpm' or locator.get('reference') != entry.name
+                or not isinstance(bins, dict)):
+            raise ValueError('inconsistent Corepack release')
+        for cli in ('pnpm', 'pnpx'):
+            script = bins.get(cli)
+            if script not in (f'./bin/{cli}.cjs', f'./bin/{cli}.mjs'):
+                raise ValueError(f'unsupported {cli} entry point')
+            self.check(entry / script)
+        return True
+
     def pnpm(self):
         root = self.modules / 'corepack'
         cache = self.home / '.cache/node/corepack'
         releases = cache / 'v1/pnpm'
         if not os.path.lexists(root) or not os.path.lexists(releases):
-            return None, {}, ''
+            return None, {}, '', []
         self.package(root, 'corepack')
         self.check(root / 'dist', directory=True)
         self.check(root / 'dist/lib/corepack.cjs')
         for cli in ('pnpm', 'pnpx'):
             self.check(root / 'dist' / (cli + '.js'), executable=True)
-        pins = {}
-        for entry in self.check(releases, directory=True).iterdir():
+        pins, rejected = {}, []
+        # Only individual releases are recursively bound, never this parent.
+        for entry in self.check(releases, directory=True, recursive=False).iterdir():
             if not re.fullmatch(VERSION, entry.name):
                 continue
-            self.check(entry, directory=True)
-            if not os.path.lexists(entry / '.corepack'):
-                continue  # incomplete download, not an installed release
-            data = self.metadata(entry / '.corepack')
-            locator = data.get('locator')
-            bins = data.get('bin')
-            if (self.package(entry, 'pnpm') != entry.name or not isinstance(locator, dict)
-                    or locator.get('name') != 'pnpm' or locator.get('reference') != entry.name
-                    or not isinstance(bins, dict)):
-                raise ValueError(f'inconsistent Corepack release {entry.name}')
-            for cli in ('pnpm', 'pnpx'):
-                script = bins.get(cli)
-                if script not in (f'./bin/{cli}.cjs', f'./bin/{cli}.mjs'):
-                    raise ValueError(f'unsupported {cli} entry point for {entry.name}')
-                self.check(entry / script)
-            pins[entry.name] = entry
+            try:
+                if self.pnpm_release(entry):
+                    pins[entry.name] = entry
+            except (OSError, ValueError):
+                rejected.append(entry.name)
         default = cache / 'lastKnownGood.json'
         selected = self.metadata(default).get('pnpm') if os.path.lexists(default) else None
-        return root, pins, selected if isinstance(selected, str) and selected in pins else ''
+        # Preserve an exact default even when unavailable. With downloads off,
+        # Corepack must fail rather than substitute a different cached version.
+        if selected is not None and (not isinstance(selected, str) or not re.fullmatch(VERSION, selected)):
+            raise ValueError('unsupported Corepack default')
+        return root, pins, selected or '', sorted(rejected)
 
     def neovim(self):
         local = Path('/usr/local')
@@ -159,10 +172,32 @@ def grants(home, mode):
     bind(tools.npm()[0], '/opt/node/lib/node_modules/npm')
     for name in ('npm', 'npx'):
         args.extend(['--symlink', f'../lib/node_modules/npm/bin/{name}-cli.js', '/opt/node/bin/' + name])
-    if mode == 'prefetch':
-        return args
-    root, pins, default = tools.pnpm()
+
+    def data_file(target, contents, mode):
+        fd = os.memfd_create('sandbox-tool')
+        os.write(fd, contents.encode())
+        os.lseek(fd, 0, os.SEEK_SET)
+        os.set_inheritable(fd, True)
+        args.extend(['--perms', mode, '--ro-bind-data', str(fd), target])
+
+    def unavailable(directory, *names):
+        # Leave missing commands absent. If /usr would provide a different
+        # executable, shadow it with an explicit error on the approved PATH.
+        print(f'sandbox: disabled {", ".join(names)}; run sandbox doctor on the host', file=sys.stderr)
+        for name in names:
+            if os.path.lexists('/usr/bin/' + name):
+                data_file(f'/opt/{directory}/bin/{name}',
+                          f'#!/usr/bin/sh\necho "sandbox: {name} disabled; run sandbox doctor on the host" >&2\nexit 127\n',
+                          '0555')
+
+    try:
+        root, pins, default, rejected = tools.pnpm()
+    except (ValueError, OSError):
+        unavailable('node', 'pnpm', 'pnpx')
+        root = None
     if root:
+        if rejected:
+            print(f'sandbox: skipped invalid pnpm releases: {", ".join(rejected)}; run sandbox doctor on the host', file=sys.stderr)
         for part in ('dist', 'package.json'):
             bind(root / part, '/opt/node/lib/node_modules/corepack/' + part)
         for cli in ('pnpm', 'pnpx'):
@@ -170,15 +205,16 @@ def grants(home, mode):
         for version, directory in pins.items():
             bind(directory, '/opt/corepack/v1/pnpm/' + version)
         if default:
-            fd = os.memfd_create('corepack-default')
-            os.write(fd, json.dumps({'pnpm': default}).encode())
-            os.lseek(fd, 0, os.SEEK_SET)
-            os.set_inheritable(fd, True)
-            args.extend(['--ro-bind-data', str(fd), '/opt/corepack/lastKnownGood.json'])
+            data_file('/opt/corepack/lastKnownGood.json', json.dumps({'pnpm': default}), '0444')
         args.extend(['--setenv', 'COREPACK_HOME', '/opt/corepack', '--setenv', 'COREPACK_DEFAULT_TO_LATEST', '0',
                      '--setenv', 'COREPACK_ENABLE_NETWORK', '0', '--setenv', 'pnpm_config_pm_on_fail', 'ignore',
                      '--setenv', 'pnpm_config_store_dir', '/var/cache/agent/pnpm-store'])
     if mode == 'workspace':
-        for path in tools.neovim():
+        try:
+            paths = tools.neovim()
+        except (ValueError, OSError):
+            unavailable('nvim', 'nvim')
+            paths = []
+        for path in paths:
             bind(path, '/opt/nvim/' + str(path.relative_to('/usr/local')))
     return args

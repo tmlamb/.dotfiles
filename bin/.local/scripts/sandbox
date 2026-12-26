@@ -18,7 +18,6 @@ main() {
     fi
     parse_arguments "$@"
     check_host
-    locate_runtimes
     select_workspace
     plan_workspace_mounts
     if [[ $check_only == true ]]; then
@@ -32,32 +31,23 @@ main() {
             --argjson approval "$approval" '{ $class, $access, $agent, $approval }'
         return
     fi
+    # Workspace tools and Docker mount validation never mount Pi.
+    if [[ $workspace == false ]]; then locate_pi; fi
     if [[ $keep_cwd == true ]]; then preserve_working_directory; fi
     local digest
     digest=$(scope_identity | sha256sum)
     project=$state_root/projects/${digest%% *}
     state=$project
     if [[ $workspace == true ]]; then state=$project/workspace; fi
-    if [[ $prefetch == true ]]; then
-        # Replace all project grants before enabling egress. The helper gets
-        # one lockfile and a cache, never project code, .npmrc or Pi's home.
-        [[ -f $cwd/package-lock.json && ! -L $cwd/package-lock.json ]] || die 'expected a regular package-lock.json'
-        workspace_mounts=(--ro-bind "$cwd/package-lock.json" /opt/package-lock.json
-            --ro-bind "$helpers/npm-prefetch.mjs" /opt/npm-prefetch.mjs)
-        cwd=/tmp
-    fi
     build_sandbox
     local egress=none tools=agent
     if [[ $workspace == true ]]; then tools=workspace; fi
-    if [[ $prefetch == true ]]; then tools=prefetch; fi
-    if [[ $network == host || $prefetch == true ]]; then
+    if [[ $network == host ]]; then
         egress=internet
         setup_internet
     fi
     if [[ $broker == true ]]; then grant_model_access; fi
-    if [[ $prefetch == true ]]; then
-        bwrap+=(--setenv HOME /tmp)
-    elif [[ $workspace == true ]]; then
+    if [[ $workspace == true ]]; then
         setup_workspace
     elif [[ ${command[0]} == pi ]]; then
         inherit_pi_profile
@@ -80,7 +70,7 @@ main() {
     fi
 
     local indicator=false
-    if [[ $prefetch == false && -t 0 && -t 1 && -n ${TMUX_PANE:-} ]] &&
+    if [[ -t 0 && -t 1 && -n ${TMUX_PANE:-} ]] &&
         /usr/bin/python3 -ISB "$helpers/../zipline/status.py" "$network" "$directory_access" "$directory_agent" "${docker_session:+docker}"; then
         indicator=true
         # Pass only the display hint, never the tmux socket or pane ID.
@@ -89,14 +79,11 @@ main() {
     if [[ -n $docker_session && $indicator == false ]]; then
         printf 'sandbox: isolated Docker access granted (%s)\n' "$network" >&2
     fi
-    if [[ $prefetch == false && $grant_type == directory && ( ${ZIPLINE_MANAGED:-} != 1 || $indicator == false ) ]]; then
+    if [[ $grant_type == directory && ( ${ZIPLINE_MANAGED:-} != 1 || $indicator == false ) ]]; then
         printf 'sandbox: %s directory %s | agent %s\n' "$directory_access" "${checkouts[0]}" "$directory_agent" >&2
     fi
-    if [[ $prefetch == true || ${ZIPLINE_MANAGED:-} != 1 || ! -t 0 || ! -t 1 ]]; then
-        if [[ $prefetch == true ]]; then
-            printf 'sandbox: public npm prefetch only; no checkout mounted\n' >&2
-            network='internet (fixed downloader)'
-        elif [[ $grant_type == checkout ]]; then
+    if [[ ${ZIPLINE_MANAGED:-} != 1 || ! -t 0 || ! -t 1 ]]; then
+        if [[ $grant_type == checkout ]]; then
             printf 'sandbox: writable checkout %s\n' "${checkouts[@]}" >&2
         fi
         printf 'sandbox: network %s | state %s\n' "${network/host/internet}" "$state" >&2
@@ -122,7 +109,6 @@ usage() {
         '       sandbox --check-worktree DIR  (validate Zipline worktree, without launching)' \
         'Directory options: --access auto|read-only|read-write --agent auto|on|off --approve-sensitive' \
         '       sandbox --context DIR --worktree DIR [--worktree DIR ...] [--broker] [--network none|host] COMMAND ...' \
-        '       sandbox [--repo DIR] --prefetch-npm' \
         '--network host is the legacy name for filtered IPv4 internet, not the host namespace.' \
         'Use --workspace [--forward PORT] for broker-free tools and optional host loopback forwarding.' \
         'Experimental: --workspace --docker-session ID attaches to an existing checkout engine.' \
@@ -134,7 +120,6 @@ parse_arguments() {
     network=none
     broker=false
     workspace=false
-    prefetch=false
     forward=0
     docker_session=
     context=
@@ -153,7 +138,6 @@ parse_arguments() {
             --help) usage; exit 0 ;;
             --broker) broker=true; shift ;;
             --workspace) workspace=true; shift ;;
-            --prefetch-npm) prefetch=true; workspace=true; shift ;;
             --docker-session)
                 [[ -z $docker_session && ${2:-} =~ ^[0-9a-f]{32}$ ]] || die 'expected one Docker session ID'
                 docker_session=$2
@@ -200,20 +184,15 @@ parse_arguments() {
         esac
     done
     [[ $network == none || $network == host ]] || die 'expected network mode none or host'
-    if [[ -n $docker_session && ( $workspace != true || $broker == true || $prefetch == true ||
-        $grant_type == directory || -n $context ) ]]; then
-        die 'Docker session requires a single checkout workspace without broker or prefetch'
+    if [[ -n $docker_session && ( $workspace != true || $broker == true || $grant_type == directory || -n $context ) ]]; then
+        die 'Docker session requires a single checkout workspace without broker'
     fi
     if [[ $grant_type != directory && ( $directory_access != auto || $directory_agent != auto || $approved == true ) ]]; then
         die 'directory permissions require --directory'
     fi
     if [[ $check_only == true ]]; then
-        [[ $# == 0 && $broker == false && $prefetch == false ]] || die 'directory check accepts no command, broker or prefetch'
+        [[ $# == 0 && $broker == false ]] || die 'grant check accepts no command or broker'
         return 0
-    fi
-    if [[ $prefetch == true ]]; then
-        [[ $# == 0 && $forward == 0 && $network == none && $broker == false ]] || die 'prefetch accepts no command, broker or network overrides'
-        set -- /opt/node/bin/node /opt/npm-prefetch.mjs
     fi
     (($#)) || { usage >&2; exit 1; }
     command=("$@")
@@ -249,13 +228,16 @@ check_host() {
     [[ $home == /home/* && ${home#/home/} != */* && $home != /home/agent && -O $home ]] ||
         die 'expected a user-owned /home/USER'
     state_root=$home/.local/state/sandbox
+    # Always reserve host runtime paths, even when not granting the runtime.
+    pi_install=$home/.pi/agent/install
+    node=$home/.local/bin/node
+    npm=$home/.local/lib/node_modules/npm
     helpers=$(dirname "$(resolve "${BASH_SOURCE[0]}")")/../lib/sandbox
     [[ -f $helpers/policy.py && -r $helpers/policy.py ]] || die 'missing policy.py; reinstall the bin Stow package'
 }
 
-locate_runtimes() {
+locate_pi() {
     local version cli
-    pi_install=$home/.pi/agent/install
     read -r version < "$pi_install/current-version" || die 'managed Pi installation required'
     [[ $version =~ ^[a-zA-Z0-9][a-zA-Z0-9._+-]*$ ]] || die 'invalid Pi release'
     release=$(resolve "$pi_install/releases/$version")
@@ -263,10 +245,7 @@ locate_runtimes() {
     [[ $release == "$pi_install/releases/$version" && $cli == "$release/"* && -x $cli ]] ||
         die 'invalid Pi installation'
 
-    # Reserve the approved locations during workspace selection. policy.py
-    # validates and pins the actual grants just before executing Bubblewrap.
-    node=$home/.local/bin/node
-    npm=$home/.local/lib/node_modules/npm
+    mount_roots+=("$release")
 }
 
 # Workspace selection and grants ------------------------------------------------
@@ -366,7 +345,9 @@ plan_checkout() {
         plan_linked_metadata "$tree"
     elif [[ $linked_only == true || ! -d $tree/.git || ! -f $tree/.git/HEAD ]]; then
         die "expected a registered worktree or standalone checkout: $tree"
-    elif [[ $workspace == true ]]; then
+    else
+        # Standalone agents and shell commands get the same read-only Git
+        # metadata as workspace tools. Keep Git administration on the host.
         mount_metadata "$tree/.git"
     fi
 }
@@ -396,7 +377,7 @@ directory_permissions() {
     else
         if [[ $directory_access == auto ]]; then directory_access=read-only; fi
         if [[ $directory_agent == auto ]]; then directory_agent=off; fi
-        [[ $forward == 0 && $prefetch == false ]] || die 'no forwarding or prefetch for sensitive directories'
+        [[ $forward == 0 ]] || die 'no forwarding for sensitive directories'
         if [[ $directory_class == toolchain && $directory_access == read-write ]]; then
             die 'Go toolchain and module cache are read-only; select a source project instead'
         fi
@@ -486,7 +467,7 @@ plan_workspace_mounts() {
     local file path tree
     checkouts=()
     workspace_mounts=()
-    mount_roots=(/usr "$state_root" "$release")
+    mount_roots=(/usr "$state_root")
 
     if [[ $grant_type == directory ]]; then
         plan_directory
@@ -636,7 +617,7 @@ build_sandbox() {
         --ro-bind-data 3 /etc/passwd --ro-bind-data 4 /etc/group
         --ro-bind-data 5 /etc/hosts --ro-bind-data 6 /etc/nsswitch.conf
 
-        --bind "$state/cache" /var/cache/agent
+        --bind "$state/cache" /var/cache/agent --bind "$state/home" /home/agent
         "${workspace_mounts[@]}" --chdir "$cwd"
 
         --setenv PATH /opt/pi/bin:/opt/node/bin:/usr/bin --setenv SHELL /bin/bash
@@ -646,9 +627,6 @@ build_sandbox() {
         --setenv XDG_STATE_HOME /home/agent/.local/state --setenv XDG_CACHE_HOME /var/cache/agent
         --setenv XDG_RUNTIME_DIR /run/agent
     )
-    if [[ $prefetch == false ]]; then
-        bwrap+=(--bind "$state/home" /home/agent)
-    fi
     if [[ $workspace == false ]]; then
         bwrap+=(--ro-bind "$release" /opt/pi/release --symlink ../release/node_modules/.bin/pi /opt/pi/bin/pi
             --bind "$state/agent" /var/lib/pi-agent

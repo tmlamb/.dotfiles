@@ -82,7 +82,7 @@ fi
 
 # User configuration
 
-# Host and agent-only Zipline shells. Workspace shells set this at launch.
+# Host Zipline shells. Workspace shells set this at launch.
 if [[ ${ZIPLINE_SESSION:-} == 1 && -n ${TMUX_PANE:-} ]]; then
   setopt IGNORE_EOF
 fi

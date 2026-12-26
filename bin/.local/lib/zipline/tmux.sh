@@ -13,13 +13,19 @@ session_name_for_dir() {
 }
 
 context_session_id() {
-    local name id path
-    name=$(session_name_for_dir "$1")
-    IFS=$'\t' read -r id path < <(tmux display-message -p -t "=$name:" \
-        $'#{session_id}\t#{session_path}' 2>/dev/null) || return 1
-    # A worktree or unrelated session can have the same normalized name.
-    [[ -n "$id" && "$path" -ef "$1" ]] || return 1
-    printf '%s\n' "$id"
+    # A session can be renamed. Never target an unrelated session by basename.
+    local id path name expected
+    expected=$(session_name_for_dir "$1")
+    while IFS=$'\t' read -r id name path; do
+        [[ $id =~ ^\$[0-9]+$ && $path -ef $1 ]] || continue
+        # For a renamed session, require Zipline's marker too. A host shell
+        # that happens to start in this directory does not belong to us.
+        if [[ $name == "$expected" ]] || [[ $(tmux show-environment -t "$id" ZIPLINE_SESSION 2>/dev/null) == ZIPLINE_SESSION=1 ]]; then
+            printf '%s\n' "$id"
+            return 0
+        fi
+    done < <(tmux list-sessions -F $'#{session_id}\t#{session_name}\t#{session_path}' 2>/dev/null)
+    return 1
 }
 
 close_tmux_session() {
@@ -59,6 +65,10 @@ session_nvim_pids() {
 session_editors_clean() {
     local pids pid socket result
     pids=$(session_nvim_pids "$1") || { echo 'cannot inspect session processes'; return 1; }
+    if [[ -n $pids && $(tmux show-options -qv -t "$1" @zipline-workspace) == 1 ]]; then
+        echo 'close sandboxed Neovim first; its private buffers cannot be checked from the host'
+        return 1
+    fi
     for pid in $pids; do
         socket="${XDG_RUNTIME_DIR:-/run/user/$UID}/nvim.$pid.0"
         result=$(timeout --foreground -k 1s 2s nvim --server "$socket" --remote-expr \
@@ -72,7 +82,7 @@ session_editors_clean() {
 }
 
 set_session_scope() {
-    local target=$1 selected=$2 context=$3
+    local target=$1 selected=$2 context=$3 scope
     # Mark the entire session before resolving grants. A failed setup must not
     # leave a shell that treats this as an ordinary, unsandboxed session.
     local session
@@ -80,7 +90,13 @@ set_session_scope() {
     tmux set-option -t "$session" @zipline-sandbox pending || die 'cannot mark sandbox session'
     scope=$(/usr/bin/bash -p "$lib/sandbox-agent.sh" --describe "$WORKSPACES" "$selected" "$context" \
         "$ZIPLINE_SANDBOX_NETWORK" "${4:-repository}" "${5:-null}") || die 'cannot resolve sandbox scope'
-    tmux set-option -t "$session" @zipline-sandbox "$scope" || die 'cannot save sandbox scope'
+    # The session option is the only source of grants. Pin its original digest
+    # for new panes and respawns so editing the option cannot change policy.
+    local digest
+    digest=$(printf %s "$scope" | sha256sum) || die 'cannot pin sandbox scope'
+    tmux set-option -t "$session" @zipline-sandbox "$scope" ';' \
+        set-environment -t "$session" ZIPLINE_SCOPE_ID "${digest%% *}" || die 'cannot save sandbox scope'
+    printf '%s\n' "$scope"
 }
 
 # Mark the startup pane. The additional Pi window launcher marks its own pane.
@@ -89,58 +105,50 @@ protect_primary_pi() {
     tmux set-option -pt "$1" @zipline-pi 1 || die 'cannot mark Pi pane'
 }
 
-start_agent_pane() {
-    local target=$1 selected=$2 context=$3 scope
-    protect_primary_pi "$target"
-    if [[ $ZIPLINE_SANDBOX == false ]]; then
-        tmux send-keys -t "$target" "set -o ignoreeof; $ZIPLINE_AGENT" Enter
-        return
-    fi
-    set_session_scope "$target" "$selected" "$context"
-    tmux set-option -w -t "$target" remain-on-exit on || die 'failed to configure sandbox pane'
-    tmux respawn-pane -k -t "$target" -c "${context:-$selected}" \
-        /usr/bin/bash -p "$lib/sandbox-agent.sh" --agent "$scope" "$ZIPLINE_AGENT" || die 'failed to start sandbox pane'
+start_host_agent() {
+    protect_primary_pi "$1"
+    tmux send-keys -t "$1" "set -o ignoreeof; $ZIPLINE_AGENT" Enter || die 'cannot start host agent'
 }
 
 # A workspace starts with an inert placeholder, never a host login shell.
 # Explicit argv for initial panes; plain new-window and split-window use the
 # session default. The fixed command reads metadata as data, not shell text.
 setup_workspace_windows() {
-    local name=$1 selected=$2 context=$3 scope first="$1:1" target root tree
+    local name=$1 selected=$2 context=$3 scope first target root tree
+    first=$(tmux display-message -pt "$name:" '#{pane_id}') || die 'cannot identify initial pane'
     local -a runner=(/usr/bin/bash -p "$lib/sandbox-agent.sh")
     # Install the sandbox entry point before grant validation. Even if a stale
     # manifest leaves a partially initialized session, new shells fail closed.
     # shellcheck disable=SC2016
-    local shell_command='exec /usr/bin/bash -p "$HOME/.local/lib/zipline/sandbox-agent.sh" --shell "$ZIPLINE_SCOPE"'
+    local shell_command='exec /usr/bin/bash -p "$HOME/.local/lib/zipline/sandbox-agent.sh" --session-shell'
     tmux set-option -t "$name" default-command "$shell_command" ';' \
         set-option -t "$name" default-shell /usr/bin/bash ';' \
-        set-environment -t "$name" ZIPLINE_SCOPE pending || die 'cannot set workspace defaults'
-    set_session_scope "$first" "$selected" "$context" "${4:-repository}" "${5:-null}"
-    tmux set-environment -t "$name" ZIPLINE_SCOPE "$scope" ';' \
-        set-option -t "$name" @zipline-workspace 1 ';' \
+        set-environment -t "$name" ZIPLINE_SCOPE_ID pending || die 'cannot set workspace defaults'
+    scope=$(set_session_scope "$first" "$selected" "$context" "${4:-repository}" "${5:-null}") || die 'cannot initialize workspace scope'
+    tmux set-option -t "$name" @zipline-workspace 1 ';' \
         set-option -w -t "$first" remain-on-exit on || die 'cannot configure workspace panes'
     if [[ $selected == "$context" ]]; then
         protect_primary_pi "$first"
-        tmux rename-window -t "$first" "$ZIPLINE_AGENT"
-        tmux respawn-pane -k -t "$first" -c "$context" "${runner[@]}" --agent "$scope" "$ZIPLINE_AGENT" || die 'cannot start agent'
+        tmux rename-window -t "$first" "$ZIPLINE_AGENT" || die 'cannot name agent window'
+        tmux respawn-pane -k -t "$first" -c "$context" "${runner[@]}" --session-agent "$ZIPLINE_AGENT" || die 'cannot start agent'
         while IFS= read -r tree; do
             root=${tree%/*}
             tmux new-window -d -t "$name" -n "${root##*/}" -c "$tree" \
-                "${runner[@]}" --editor "$scope" "$ZIPLINE_EDITOR" || die 'cannot start workspace editor'
+                "${runner[@]}" --session-editor "$ZIPLINE_EDITOR" || die 'cannot start workspace editor'
         done < <(jq -r '.worktrees[]' <<<"$scope")
     else
         # Start as an editor, then allow normal shell command titles after :q.
         tmux set-option -wt "$first" @zipline-editor "$ZIPLINE_EDITOR" ';' \
             set-option -wt "$first" remain-on-exit failed || die 'cannot configure editor window'
-        tmux respawn-pane -k -t "$first" -c "$selected" "${runner[@]}" --editor "$scope" "$ZIPLINE_EDITOR" || die 'cannot start workspace editor'
+        tmux respawn-pane -k -t "$first" -c "$selected" "${runner[@]}" --session-editor "$ZIPLINE_EDITOR" || die 'cannot start workspace editor'
         if jq -e '.kind != "directory" or .policy.agent == "on"' <<<"$scope" >/dev/null; then
             target=$(tmux new-window -dP -F '#{pane_id}' -t "$name" -n "$ZIPLINE_AGENT" -c "${context:-$selected}" \
-                "${runner[@]}" --agent "$scope" "$ZIPLINE_AGENT") || die 'cannot start agent'
+                "${runner[@]}" --session-agent "$ZIPLINE_AGENT") || die 'cannot start agent'
             protect_primary_pi "$target"
         fi
     fi
     target=$(tmux new-window -dP -F '#{window_id}' -t "$name" -c "$selected" \
-        "${runner[@]}" --shell "$scope" "$ZIPLINE_SANDBOX_FORWARD") || die 'cannot start workspace shell'
+        "${runner[@]}" --session-shell "$ZIPLINE_SANDBOX_FORWARD") || die 'cannot start workspace shell'
     if [[ $selected == "$context" ]]; then target=$first; fi
     tmux select-window -t "$target"
 }
@@ -155,10 +163,10 @@ setup_worktree_windows() {
         setup_workspace_windows "$session_name" "$selected" "$context_dir"
         return
     fi
-    tmux send-keys -t "$session_name:1" "set -o ignoreeof; $ZIPLINE_EDITOR ." Enter
+    tmux send-keys -t "$session_name:" "set -o ignoreeof; $ZIPLINE_EDITOR ." Enter || die 'cannot start editor'
     agent_window=$(tmux neww -dP -F '#{window_id}' -t "$session_name" -n "$ZIPLINE_AGENT" -c "${context_dir:-$selected}") \
         || die "failed to create agent tmux window"
-    start_agent_pane "$agent_window" "$selected" "$context_dir"
+    start_host_agent "$agent_window"
 
     shell_window=$(tmux neww -dP -F '#{window_id}' -t "$session_name" -c "$selected") \
         || die "failed to create shell tmux window"
@@ -175,8 +183,10 @@ setup_context_windows() {
         setup_workspace_windows "$session_name" "$context_dir" "$context_dir"
         return
     fi
-    tmux rename-window -t "$session_name:1" "$ZIPLINE_AGENT"
-    start_agent_pane "$session_name:1" "$context_dir" "$context_dir"
+    local first
+    first=$(tmux display-message -pt "$session_name:" '#{pane_id}') || die 'cannot identify initial pane'
+    tmux rename-window -t "$first" "$ZIPLINE_AGENT" || die 'cannot name agent window'
+    start_host_agent "$first"
 
     while IFS=$'\t' read -r repo_root worktree_dir; do
         [[ -n "$repo_root" && -n "$worktree_dir" ]] || continue
@@ -188,7 +198,7 @@ setup_context_windows() {
         tmux send-keys -t "$window_id" "set -o ignoreeof; $ZIPLINE_EDITOR ." Enter
     done < <(jq -r '.repos[] | [.repo_root, .worktree_dir] | @tsv' "$context_file")
 
-    tmux select-window -t "$session_name:1"
+    tmux select-window -t "$first"
 }
 
 confirm_directory_policy() {
@@ -246,31 +256,47 @@ open_tmux_session() {
                 sync_worktree "$selected" || true
             fi
         fi
-        tmux new-session -ds "$selected_name" -e ZIPLINE_SESSION=1 -c "$selected" "${initial[@]}" || die "failed to create tmux session: $selected_name"
-        if [[ "$context" == true ]]; then
-            setup_context_windows "$selected_name" "$selected"
-        elif [[ "$worktree" == true ]]; then
-            setup_worktree_windows "$selected_name" "$selected"
-        elif [[ $ZIPLINE_SANDBOX == workspace && $launch == directory ]]; then
-            setup_workspace_windows "$selected_name" "$selected" '' directory "$policy"
-        fi
+        # Only the creator can roll back this exact session, never a reused name.
+        (
+            local sid
+            sid=$(tmux new-session -dPs "$selected_name" -F '#{session_id}' -e ZIPLINE_SESSION=1 \
+                -c "$selected" "${initial[@]}") || die "failed to create tmux session: $selected_name"
+            [[ $sid =~ ^\$[0-9]+$ ]] || die 'invalid tmux session ID'
+            trap 'tmux kill-session -t "$sid" 2>/dev/null || :' EXIT
+            tmux set-option -t "$sid" @zipline-initializing 1 || die 'cannot mark new session'
+            if [[ $context == true ]]; then
+                setup_context_windows "$sid" "$selected" || die 'cannot configure context'
+            elif [[ $worktree == true ]]; then
+                setup_worktree_windows "$sid" "$selected" || die 'cannot configure worktree'
+            elif [[ $ZIPLINE_SANDBOX == workspace && $launch == directory ]]; then
+                setup_workspace_windows "$sid" "$selected" '' directory "$policy" || die 'cannot configure directory'
+            fi
+            tmux set-option -ut "$sid" @zipline-initializing || die 'cannot finish session setup'
+            trap - EXIT
+        ) || die 'session setup failed'
     fi
 
-    check_session_mode "$selected_name" "$launch" "$selected" "$policy"
-    connect_tmux_session "$selected_name"
+    local target
+    target=$(tmux display-message -pt "=$selected_name:" '#{session_id}') || die 'cannot identify session'
+    [[ $target =~ ^\$[0-9]+$ ]] || die 'session no longer exists'
+    check_session_mode "$selected_name" "$launch" "$selected" "$policy" "$target"
+    connect_tmux_session "$target"
 }
 
 # Session names are shared across modes. Never attach a Restricted request
 # to a previously opened networked or unsandboxed workspace (or vice versa).
 check_session_mode() {
     local session=$1 workspace_flag scope network requested=Host existing=Host
-    workspace_flag=$(tmux show-options -qv -t "=$session:" @zipline-workspace) || die 'cannot inspect session'
-    if [[ $ZIPLINE_SANDBOX == workspace ]]; then
+    local selected=${3:-} expected context='' kind=repository target="${5:-=$1}:"
+    [[ -z $(tmux show-options -qv -t "$target" @zipline-initializing) ]] || die 'session still initializing'
+    workspace_flag=$(tmux show-options -qv -t "$target" @zipline-workspace) || die 'cannot inspect session'
+    scope=$(tmux show-options -qv -t "$target" @zipline-sandbox) || die 'cannot inspect sandbox scope'
+    if [[ $ZIPLINE_SANDBOX != false ]]; then
         requested=Restricted
         if [[ $ZIPLINE_SANDBOX_NETWORK == host ]]; then requested=Networked; fi
     fi
-    if [[ $workspace_flag == 1 ]]; then
-        scope=$(tmux show-options -qv -t "=$session:" @zipline-sandbox) || die 'cannot inspect sandbox scope'
+    if [[ -n $scope || $workspace_flag == 1 ]]; then
+        [[ $workspace_flag == 1 ]] || die 'legacy or incomplete sandbox session; close and recreate it in workspace mode'
         network=$(jq -er '.network' <<<"$scope") || die 'invalid session network policy'
         case $network in
             none) existing=Restricted ;;
@@ -279,13 +305,23 @@ check_session_mode() {
         esac
     fi
     if [[ $requested == "$existing" ]]; then
-        # Different parents can contain a directory with the same basename.
-        if [[ ${2:-} == directory && $workspace_flag == 1 ]] &&
-            ! jq -e --arg path "$3" --argjson policy "$4" '.kind == "directory" and .selected == $path and .policy == $policy' <<<"$scope" >/dev/null; then
-            printf 'Zipline: session %s has a different scope. Close it with Ctrl-X or select its session row.\n' "$session" >&2
-            dismiss_launch_error
+        [[ -n $selected ]] || return 0
+        if [[ $existing == Host ]]; then
+            [[ $(tmux display-message -pt "$target" '#{session_path}') == "$selected" ]] && return 0
+        else
+            if [[ ${2:-} == directory ]]; then
+                kind=directory
+            elif is_context_dir "$selected"; then
+                context=$selected
+            else
+                context=$(matching_context_for_worktree "$selected") || die 'cannot check context membership'
+            fi
+            expected=$(/usr/bin/bash -p "$lib/sandbox-agent.sh" --describe "$WORKSPACES" "$selected" "$context" \
+                "$ZIPLINE_SANDBOX_NETWORK" "$kind" "${4:-null}") || die 'cannot verify requested scope'
+            [[ $scope == "$expected" ]] && return 0
         fi
-        return 0
+        printf 'Zipline: session %s has a different scope. Close it with Ctrl-X or select its session row.\n' "$session" >&2
+        dismiss_launch_error
     fi
 
     printf '\nZipline: session mode conflict for %s\n\n' "$session" >&2
@@ -305,11 +341,14 @@ dismiss_launch_error() {
 }
 
 connect_tmux_session() {
-    local selected_name="$1"
+    local target="=$1" pending
+    if [[ $1 =~ ^\$[0-9]+$ ]]; then target=$1; fi
+    pending=$(tmux show-options -qv -t "$target:" @zipline-initializing) || die 'cannot inspect session'
+    [[ -z $pending ]] || die 'session still initializing'
     if [[ -n "${TMUX:-}" ]]; then
-        tmux switch-client -t "=$selected_name" || die "failed to switch to tmux session: $selected_name"
+        tmux switch-client -t "$target" || die "failed to switch to tmux session: $1"
     else
-        tmux attach-session -t "=$selected_name" || die "failed to attach to tmux session: $selected_name"
+        tmux attach-session -t "$target" || die "failed to attach to tmux session: $1"
     fi
 }
 

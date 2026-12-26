@@ -3,7 +3,7 @@ set -euo pipefail
 source "$(dirname "$0")/../bin/.local/scripts/zipline"
 fixture=$(mktemp -d "$HOME/zipline-sandbox.XXXXXXXX")
 export XDG_CONFIG_HOME=$fixture/config ZIPLINE_WORKSPACES="$fixture/work spaces"
-export ZIPLINE_EDITOR=true ZIPLINE_AGENT=bash ZIPLINE_SANDBOX=true ZIPLINE_SANDBOX_NETWORK=none
+export ZIPLINE_EDITOR=nvim ZIPLINE_AGENT=bash ZIPLINE_SANDBOX=workspace ZIPLINE_SANDBOX_NETWORK=none
 unset TMUX TMUX_PANE
 load_config
 # Never use the user's tmux server or Git configuration.
@@ -19,7 +19,6 @@ cleanup() {
         done
     done
     tmux kill-server 2>/dev/null || true
-    if [[ -n ${broker_pid:-} ]]; then kill "$broker_pid" 2>/dev/null || true; fi
     for state in "${states[@]}"; do rm -rf -- "$state"; done
     rm -rf -- "$fixture"
 }
@@ -122,6 +121,21 @@ launch "$ctx" "$ctx" <<< '[[ -f ~/shared ]]'
 tmux new-session -ds bootstrap -c "$fixture" /usr/bin/sleep 90
 tmux set-option -g base-index 1
 tmux set-option -g default-shell /usr/bin/bash
+# Neither Host nor a legacy session with a matching network is a workspace.
+if (check_session_mode bootstrap); then exit 1; fi
+tmux new-session -ds collision -c "$fixture" /usr/bin/sleep 60
+tmux set-option -t collision @zipline-sandbox '{"network":"none"}'
+if (check_session_mode collision); then exit 1; fi
+if (ZIPLINE_SANDBOX=false; check_session_mode collision); then exit 1; fi
+tmux set-option -t collision @zipline-workspace 1
+# Identical display names do not establish checkout identity.
+mkdir -p "$WORKSPACES/first/fix.v1" "$WORKSPACES/first/fix_v1"
+left=$WORKSPACES/first/fix.v1 right=$WORKSPACES/first/fix_v1
+[[ $(session_name_for_dir "$left") == "$(session_name_for_dir "$right")" ]]
+tmux set-option -t collision @zipline-sandbox "$("${agent[@]}" --describe "$WORKSPACES" "$left" '' none)"
+check_session_mode collision sync "$left" null
+if (check_session_mode collision sync "$right" null); then exit 1; fi
+tmux kill-session -t collision
 check_pane() {
     local pane=$1 marker=$2
     tmux send-keys -t "$pane" "[[ -f ~/shared && -z \${TMUX:-} ]] && touch ../second/topic/$marker" Enter
@@ -132,10 +146,10 @@ check_pane() {
     tmux capture-pane -pt "$pane" >&2
     return 1
 }
-tmux new-session -ds paired -c "$ctx"
+tmux new-session -ds paired -c "$ctx" /usr/bin/sleep 90
 setup_context_windows paired "$ctx"
 check_pane paired:1 paired-marker
-tmux new-session -ds single -c "$a"
+tmux new-session -ds single -c "$a" /usr/bin/sleep 90
 setup_worktree_windows single "$a"
 check_pane single:2 single-marker
 # Use a separate window so resize and teardown exercise an actual tmux PTY.
@@ -165,7 +179,8 @@ flock -w 4 "$a/pane.lock" true
 
 # Multiple matches must not grant either context. An exited pane can be restarted.
 cp -R "$ctx" "$WORKSPACES/other"
-tmux new-session -ds ambiguous -c "$a"
+tmux new-session -ds ambiguous -c "$a" /usr/bin/sleep 90
+tmux set-option -g remain-on-exit on
 setup_worktree_windows ambiguous "$a"
 tmux send-keys -t ambiguous:2 '[[ -f ~/only-one && ! -e ../../second ]] && touch narrow; exit' Enter
 for _ in {1..60}; do
@@ -178,67 +193,14 @@ tmux send-keys -t ambiguous:2 '[[ -f ~/only-one && ! -e ../../second ]] && touch
 for _ in {1..60}; do [[ ! -f $a/restarted ]] || break; sleep .1; done
 [[ -f $a/restarted ]]
 
-# Invoke the actual Zsh function with a private tmux server. A stub makes any
-# fallback to host Pi observable. --version probes the local listener only.
-mkdir "$fixture/bin" "$a/sub dir"
-# The stub, not this test script, expands the environment variable and argv.
-# shellcheck disable=SC2016
-printf '%s\n' '#!/usr/bin/bash' 'touch "$HOST_PI_CALLED"; printf "%s\\n" "$@"' >"$fixture/bin/pi"
-chmod +x "$fixture/bin/pi"
-python3 -c 'import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$fixture/pi-broker.sock"
-manual() (
-    local target=$1 cwd=$2
-    shift 2
-    cd "$cwd"
-    if [[ -n $target ]]; then
-        TMUX_PANE=$(tmux display-message -pt "$target" '#{pane_id}')
-        export TMUX_PANE TMUX="$fixture/tmux.sock,0,0"
-    fi
-    PATH="$fixture/bin:$PATH" HOST_PI_CALLED="$fixture/host-pi" XDG_RUNTIME_DIR="$fixture" \
-        zsh -f -c 'source "$1"; shift; pi "$@"' zsh "$lib/pi.zsh" "$@"
-)
-for target in '' bootstrap:; do
-    [[ $(manual "$target" "$a" -p "literal *; \$HOME") == $'-p\nliteral *; $HOME' ]]
-done
-rm "$fixture/host-pi"
-# Corrupt pinned policy must not be reinterpreted as a host launch.
+# The direct launcher still supports scoped subdirectories. An abandoned
+# broker socket must not start Pi, even for a version query.
 saved_scope=$(tmux show-options -qv -t paired @zipline-sandbox)
-tmux set-option -t paired @zipline-sandbox "$(jq -c '.network = "unknown"' <<<"$saved_scope")"
-if manual paired:1 "$a" --version >"$fixture/version" 2>"$fixture/log"; then exit 1; fi
-grep -Fq 'invalid sandbox network mode' "$fixture/log"
-[[ ! -s $fixture/version && ! -e $fixture/host-pi ]]
-tmux set-option -t paired @zipline-sandbox "$saved_scope"
-# A bound but abandoned socket must not let Pi run, even for --version.
-if manual paired:1 "$a" --version >"$fixture/version" 2>"$fixture/log"; then exit 1; fi
+python3 -c 'import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$fixture/pi-broker.sock"
+if XDG_RUNTIME_DIR="$fixture" "${agent[@]}" --agent "$saved_scope" pi --version >"$fixture/version" 2>"$fixture/log"; then exit 1; fi
 grep -Fq 'socket is not accepting connections' "$fixture/log"
-[[ ! -s $fixture/version && ! -e $fixture/host-pi ]]
-rm "$fixture/pi-broker.sock"
-python3 -c '
-import socket, sys
-with socket.socket(socket.AF_UNIX) as listener:
-    listener.bind(sys.argv[1])
-    listener.listen()
-    open(sys.argv[2], "w").close()
-    while True:
-        listener.accept()[0].close()
-' "$fixture/pi-broker.sock" "$fixture/listening" &
-broker_pid=$!
-for _ in {1..60}; do [[ ! -e $fixture/listening ]] || break; sleep .05; done
-[[ -e $fixture/listening ]]
-for target in paired:1 single:3; do
-    manual "$target" "$a/sub dir" --version >"$fixture/version" 2>"$fixture/log"
-    grep -Fq "state ${states[1]}" "$fixture/log"
-    grep -Fq "writable checkout $b" "$fixture/log"
-    [[ -s $fixture/version ]]
-done
-manual paired:1 "$ctx" --version >/dev/null
-manual ambiguous:2 "$a" --version >/dev/null 2>"$fixture/log"
-grep -Fq "state ${states[0]}" "$fixture/log"
-if manual ambiguous:2 "$b" --version; then exit 1; fi
-if manual single:3 "$one/sibling" --version; then exit 1; fi
-ln -s "$one/sibling" "$a/escape"
-if manual paired:1 "$a/escape" --version; then exit 1; fi
-[[ ! -e $fixture/host-pi ]]
+[[ ! -s $fixture/version ]]
+mkdir "$a/sub dir"
 (
     cd "$a/sub dir"
     "$lib/../../scripts/sandbox" --keep-cwd --context "$ctx" --worktree "$a" --worktree "$b" \
@@ -258,10 +220,9 @@ expect_invalid_context '.repos[1].worktree_dir = .repos[0].worktree_dir'
 expect_invalid_context '.repos[1].worktree_dir += "\tbad"'
 expect_invalid_context '.repos = []'
 jq '.repos |= reverse' "$fixture/original" > "$ctx/.zipline.json"
-manual paired:1 "$a" --version >/dev/null
+"${agent[@]}" --agent "$saved_scope" true
 jq '.repos |= map(select(.repo_root == $root))' --arg root "$one" "$fixture/original" > "$ctx/.zipline.json"
-if manual paired:1 "$a" --version; then exit 1; fi
-[[ ! -e $fixture/host-pi ]]
+if "${agent[@]}" --agent "$saved_scope" true; then exit 1; fi
 cp "$fixture/original" "$ctx/.zipline.json"
 
 printf 'gitdir: %s/.bare/worktrees/sibling\n' "$one" > "$a/.git"

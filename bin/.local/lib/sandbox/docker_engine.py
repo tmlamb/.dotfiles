@@ -171,8 +171,8 @@ def attach_network(session, channel, prefix, log):
             os.close(fd)
 
 
-def bootstrap(session, prefix, targets, channels, *, extra=(), storage=None, log=None,
-              network_log=None, activate='count = 2\n' + HANDSHAKE + BRIDGE + DAEMON):
+def bootstrap(session, prefix, targets, channels, *, storage=None, log=None, network_log=None):
+    activate = 'count = 2\n' + HANDSHAKE + BRIDGE + DAEMON
     if storage is None:
         storage = ['--size', str(STORE_GIB << 30), '--tmpfs', '/var/lib/docker']
     kit = session.runtime / 'kit'
@@ -196,7 +196,7 @@ def bootstrap(session, prefix, targets, channels, *, extra=(), storage=None, log
         *storage, '--proc', '/proc', '--dev', '/dev', '--ro-bind', '/sys', '/sys',
         *isolation,
         '--ro-bind', kit / 'api.sock', '/run/rootlesskit/api.sock',
-        *extra,
+        '--ro-bind', Path(__file__).with_name('forward.py'), '/forward.py',
         '--setenv', 'ROOTLESSKIT_STATE_DIR', '/run/rootlesskit', '--setenv', 'XDG_RUNTIME_DIR', '/run',
         '--setenv', 'HOME', '/root', '--setenv', 'PATH', '/usr/bin', '--setenv', 'GOMAXPROCS', '2',
         '--chdir', '/root', '--',
@@ -224,8 +224,11 @@ def launch(session, checkout, expected, prefix=Path('/usr')):
         # Revalidate the live mounts at first use, not just shell startup.
         with project_fds(checkout, expected) as (targets, sources):
             with listener(session.endpoint, 'forward.sock') as bridge, channel(engine, sources, bridge) as channels:
-                bootstrap(session, prefix, targets, channels,
-                          extra=['--ro-bind', Path(__file__).with_name('forward.py'), '/forward.py'])
+                bootstrap(session, prefix, targets, channels)
+    wait_ready(session)
+
+
+def wait_ready(session):
     os.chdir(session.endpoint)
 
     def ping():

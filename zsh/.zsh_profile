@@ -24,5 +24,4 @@ addToPathFront $HOME/.pulumi/bin
 addToPathFront /usr/local/go/bin
 
 bindkey -s ^f "zipline\n"
-source "$HOME/.local/lib/zipline/pi.zsh"
 

@@ -37,12 +37,12 @@ load_config() {
 
 validate_session_config() {
     case $ZIPLINE_SANDBOX in
-        false|true) ;;
-        agent) ZIPLINE_SANDBOX=true ;;
+        false) ;;
+        true|agent) die 'agent-only mode was retired; set ZIPLINE_SANDBOX=workspace to sandbox all panes' ;;
         workspace)
             ZIPLINE_EDITOR=${ZIPLINE_EDITOR:-nvim}
             [[ $ZIPLINE_EDITOR == nvim || $ZIPLINE_EDITOR == vim ]] || die 'workspace editor must be nvim or vim' ;;
-        *) die 'ZIPLINE_SANDBOX must be false, true, agent or workspace' ;;
+        *) die 'ZIPLINE_SANDBOX must be false or workspace' ;;
     esac
     ZIPLINE_EDITOR=${ZIPLINE_EDITOR:-vim}
     if [[ $ZIPLINE_SANDBOX != false ]]; then

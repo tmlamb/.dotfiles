@@ -8,7 +8,6 @@ import { createConnection, createServer } from 'node:net';
 import { homedir } from 'node:os';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
-import { prefetch } from '../bin/.local/lib/sandbox/npm-prefetch.mjs';
 
 const exec = promisify(execFile);
 const sandbox = new URL('../bin/.local/scripts/sandbox', import.meta.url).pathname;
@@ -114,7 +113,7 @@ test('forwarded HTTP serves live checkout edits without sharing host networking'
     assert.equal((await exited)[0], 0);
 });
 
-test('only verified public npm tarballs seed offline installs', { timeout: 12000 }, async t => {
+test('offline npm rejects corrupt cached packages and accepts a valid refill', { timeout: 12000 }, async t => {
     const { dir, state } = await fixture(t);
     const cache = createRequire(`${homedir()}/.local/lib/node_modules/npm/package.json`)('cacache');
     const cacheDir = `${state}/workspace/cache/npm/_cacache`;
@@ -128,18 +127,8 @@ test('only verified public npm tarballs seed offline installs', { timeout: 12000
     const pkg = { dependencies: { probe: '1.0.0' } };
     const lock = { lockfileVersion: 3, packages: { '': pkg, 'node_modules/probe': entry } };
     await writeFile(`${dir}/package.json`, JSON.stringify(pkg));
-    await writeFile(`${dir}/package-lock.json`, JSON.stringify({ lockfileVersion: 3, packages: {} }));
-    await exec(sandbox, ['--repo', dir, '--prefetch-npm']);
-    await assert.rejects(exec(sandbox, ['--repo', dir, '--prefetch-npm', 'true']));
-    entry.resolved = 'https://registry.npmjs.org.example.invalid/probe/-/probe.tgz';
-    await assert.rejects(prefetch(lock, cache, cacheDir, () => assert.fail('unexpected fetch')), /only public/);
-    entry.resolved = resolved;
-    await assert.rejects(prefetch(lock, cache, cacheDir, async () => new Response('wrong bytes')), /integrity/i);
-    await prefetch(lock, cache, cacheDir, async (url, options) => {
-        assert.equal(url, resolved);
-        assert.equal(options.redirect, 'error');
-        return new Response(bytes);
-    });
+    await exec(sandbox, ['--workspace', '--repo', dir, 'true']);
+    await cache.put(cacheDir, resolved, bytes, { integrity });
     await writeFile(`${dir}/package-lock.json`, JSON.stringify(lock));
     // A previous session can modify persisted files behind cacache's index.
     // Use disposable non-package bytes. Offline installation must fail closed,
@@ -151,7 +140,7 @@ test('only verified public npm tarballs seed offline installs', { timeout: 12000
     await assert.rejects(install(), error => /ENOTCACHED|EINTEGRITY/.test(error.stderr));
     assert.equal(await stat(`${dir}/node_modules/probe/package.json`).catch(() => null), null);
     await cache.rm.content(cacheDir, integrity);
-    await prefetch(lock, cache, cacheDir, async () => new Response(bytes));
+    await cache.put(cacheDir, resolved, bytes, { integrity });
     await install();
     assert.ok((await stat(`${dir}/node_modules/probe/package.json`)).isFile());
 });

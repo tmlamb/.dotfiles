@@ -415,7 +415,7 @@ test('broker boundary and real Pi tool round trips', { timeout: 45000 }, async t
         }
         await wait('agent', 'all listeners removed', async () => (await pipes()).length === 0);
     });
-    await t.test('manual Zsh Pi creates and resumes a named session inside a context', async t => {
+    await t.test('workspace Pi resumes a named context session and opens a dedicated window', async t => {
         const root = `${runtime}/repo`, tree = `${root}/topic`, context = `${runtime}/pair`;
         const key = createHash('sha256').update(`context\0${context}\0${tree}\0`).digest('hex');
         const scopeState = `${homedir()}/.local/state/sandbox/projects/${key}`;
@@ -431,21 +431,22 @@ test('broker boundary and real Pi tool round trips', { timeout: 45000 }, async t
         });
         await exec('git', ['init', '--bare', `${root}/.bare`]);
         await exec('git', ['-C', `${root}/.bare`, 'worktree', 'add', '--orphan', '-b', 'topic', tree]);
-        await exec('mkdir', [context, `${tree}/sub dir`]);
+        await exec('mkdir', [context]);
         await writeFile(`${context}/.zipline.json`, JSON.stringify({ version: 1, type: 'context', name: 'pair',
             branch: 'topic', repos: [{ repo_root: root, worktree_dir: tree }] }));
         await writeFile(`${context}/AGENTS.md`, 'Test instructions for the shared worktree.');
         const scope = (await exec('/usr/bin/bash', ['-p', `${lib}sandbox-agent.sh`, '--describe', runtime,
             tree, context, 'none'])).stdout.trim();
-        // Never contact a real provider if the wrapper accidentally falls back.
-        await writeFile(`${runtime}/pi`, '#!/usr/bin/bash\nexit 99\n', { mode: 0o700 });
-        const pane = await tmux('new-session', '-ds', 'manual', '-P', '-F', '#{pane_id}', 'sleep 60');
+        const pin = createHash('sha256').update(scope).digest('hex');
+        const pane = await tmux('new-session', '-ds', 'manual', '-c', context, '-P', '-F', '#{pane_id}',
+            '-e', `ZIPLINE_SCOPE_ID=${pin}`, 'sleep 60');
         await tmux('set-option', '-t', 'manual', '@zipline-sandbox', scope);
+        await tmux('set-option', '-t', 'manual', '@zipline-workspace', '1');
         async function turn(flag, prompt) {
-            const child = exec('zsh', ['-f', '-c', 'source "$1"; shift; pi "$@"', 'zsh', `${lib}pi.zsh`,
+            const child = exec('/usr/bin/bash', ['-p', `${lib}sandbox-agent.sh`, '--session-agent', 'pi',
                 flag, 'foo', '--provider', model.provider, '--model', model.id, '-p', prompt], {
-                cwd: `${tree}/sub dir`, timeout: 10000,
-                env: { ...process.env, PATH: `${runtime}:/usr/bin`, XDG_RUNTIME_DIR: runtime,
+                cwd: context, timeout: 10000,
+                env: { ...env, ZIPLINE_SCOPE_ID: pin,
                     TMUX: `${socket},0,0`, TMUX_PANE: pane },
             });
             child.child.stdin.end();

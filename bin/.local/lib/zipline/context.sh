@@ -121,7 +121,8 @@ worktree_keep_reason() {
     fi
     if ! git_operation_clear "$path"; then echo 'Git operation in progress or unknown'; return; fi
     status=$(zipline_git -C "$path" status --porcelain --untracked-files=normal --ignored --ignore-submodules=none) || return 1
-    if [[ -n "$status" ]]; then echo 'uncommitted, untracked or ignored files'; fi
+    if [[ -n "$status" ]]; then echo 'uncommitted, untracked or ignored files'; return; fi
+    if worktree_in_use "$path"; then echo 'still open in a tmux session'; fi
 }
 
 confirm_session_clean() {
@@ -139,9 +140,13 @@ finish_context_flow() {
     is_context_dir "$dir" || die "invalid context: $dir"
     session=$(context_session_id "$dir") || session=''
     if [[ -n "$session" ]]; then
-        printf 'Warning: this will close tmux session %s and all its windows.\n' "$(session_name_for_dir "$dir")" >&2
+        printf 'Warning: this will close tmux session %s and all its windows.\n' "$session" >&2
     fi
     if [[ "$action" == delete ]]; then
+        if [[ -n $session && -n $(tmux show-options -qv -t "$session" @zipline-sandbox) ]]; then
+            printf 'Zipline: close the sandboxed context session before deleting its worktrees.\n' >&2
+            return 1
+        fi
         branch=$(jq -er '.branch' "$dir/.zipline.json") || die 'missing context branch'
         printf 'Delete context %s and its clean, pushed worktrees on %s? [y/N] ' "$dir" "$branch" >&2
     elif [[ -n "$session" ]]; then

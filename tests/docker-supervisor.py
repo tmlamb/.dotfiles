@@ -25,7 +25,7 @@ def check_native_inputs(directory):
     outside.mkdir()
     (source / 'approved').touch()
     (outside / 'private').touch()
-    with listeners(directory, directory, checkout, LIVE_FIXTURE) as (_, (channel, _)):
+    with listeners(directory, checkout, LIVE_FIXTURE) as (_, (channel, _)):
         source.rename(checkout / 'original')
         source.symlink_to(outside)
         subprocess.run([
@@ -37,7 +37,7 @@ def check_native_inputs(directory):
     # A substituted root must be rejected on a fresh selection as well.
     with tempfile.TemporaryDirectory(dir=directory) as new:
         try:
-            with listeners(Path(new), Path(new), checkout, LIVE_FIXTURE):
+            with listeners(Path(new), checkout, LIVE_FIXTURE):
                 raise AssertionError('symlinked input accepted')
         except NotADirectoryError:
             pass

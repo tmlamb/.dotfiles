@@ -1,14 +1,9 @@
 #!/usr/bin/env bash
-# Optional Arch engine comparison. Only synthetic, disposable checkouts.
+# Optional rootless Docker acceptance with disposable linked checkouts.
 set -euo pipefail
 umask 077
 launcher=$(realpath "$(dirname "$0")/../bin/.local/scripts/sandbox")
 # Optional unpacked Arch packages for a test without a system-wide installation.
-native=false
-if [[ ${1:-} == --native ]]; then
-    native=true
-    shift
-fi
 networked=false
 if [[ ${1:-} == --networked ]]; then
     networked=true
@@ -17,9 +12,8 @@ fi
 prefix=${1:-/usr}
 [[ $# -le 1 ]] || exit 2
 if $networked; then
-    if $native; then
-        [[ -x $prefix/bin/slirp4netns ]] || { echo 'Networked native test requires slirp4netns' >&2; exit 1; }
-        python3 -ISB - <<'PY'
+    [[ -x $prefix/bin/slirp4netns ]] || { echo 'Networked native test requires slirp4netns' >&2; exit 1; }
+    python3 -ISB - <<'PY'
 import os, sys
 from pathlib import Path
 try:
@@ -29,29 +23,15 @@ except OSError as exc:
     hint = '' if (Path('/usr/lib/modules') / kernel).is_dir() else ' No matching module tree; check for a pending kernel reboot.'
     sys.exit(f'Networked native test requires working /dev/net/tun: {exc.strerror} ({kernel}).{hint}')
 PY
-    else
-        [[ -x $prefix/bin/passt ]] || { echo 'Networked VM test requires passt' >&2; exit 1; }
-    fi
-    echo 'Opt-in Networked guest: public Docker Hub and npm probes. Only the native backend filters LAN access.' >&2
+    echo 'Opt-in Networked engine: public Docker Hub and npm probes.' >&2
 fi
-[[ $EUID != 0 && $prefix == /* && -x $prefix/bin/socat ]]
+[[ $EUID != 0 && $prefix == /* && -x $prefix/bin/rootlesskit ]]
 busybox=$prefix/bin/busybox
 [[ -x $busybox && $(file -L "$busybox") == *'statically linked'* ]]
-if $native; then
-    [[ -x $prefix/bin/rootlesskit ]]
-    backend=native
-else
-    [[ -x $prefix/bin/qemu-system-x86_64 && -x $prefix/lib/virtiofsd && -r /dev/kvm && -w /dev/kvm ]]
-    kernels=(/usr/lib/modules/*/vmlinuz)
-    [[ ${#kernels[@]} == 1 && -r ${kernels[0]} ]] || { echo 'Expected one installed Arch kernel' >&2; exit 1; }
-    backend=${kernels[0]}
-    release=$(basename "${backend%/*}")
-fi
-compose=$(realpath "$(dirname "$0")/docker-guest-compose.yml")
-ports_test=$(realpath "$(dirname "$0")/docker-guest-ports.py")
-engine=$(realpath "$(dirname "$0")/docker-guest-engine.py")
-work=$(mktemp -d /tmp/docker-guest.XXXXXXXX)
-checkouts=$(mktemp -d "$HOME/docker-guest.XXXXXXXX")
+compose=$(realpath "$(dirname "$0")/docker-compose.yml")
+engine=$(realpath "$(dirname "$0")/native_engine.py")
+work=$(mktemp -d /tmp/docker.XXXXXXXX)
+checkouts=$(mktemp -d "$HOME/docker.XXXXXXXX")
 declare -A pids=() networks=() sessions=()
 states=()
 cleanup() {
@@ -75,82 +55,6 @@ fixture_git init -q --bare
 commit=$(fixture_git commit-tree "$(fixture_git mktree </dev/null)" -m fixture)
 fixture_git update-ref HEAD "$commit"
 cd "$work"
-prepare_guest() {
-mkdir -p root/{bin,dev,etc,lib,lib64,proc,sys,run,tmp,var,usr/lib,modules}
-cp "$busybox" root/bin/
-for app in sh mount insmod mkdir sleep unshare; do ln -s busybox "root/bin/$app"; done
-for bin in /usr/bin/{dockerd,containerd,containerd-shim-runc-v2,runc,docker-proxy,ip,nft} "$prefix/bin/socat"; do
-    cp "$bin" root/bin/
-    [[ $(file -L "$bin") != *'statically linked'* ]] || continue
-    ldd "$bin" | awk '/=> \//{print $3} $1 ~ /^\//{print $1}' >>libs
-done
-sort -u libs | while read -r lib; do cp -L --parents "$lib" root/; done
-for name in virtiofs virtio_net bridge veth nf_tables nft_chain_nat nft_nat nft_masq nft_ct \
-    nft_fib_ipv4 nft_fib_ipv6 nft_fib_inet nf_conntrack_netlink; do
-    modprobe -S "$release" --show-depends "$name" >>modules
-done
-while read -r action path _; do
-    [[ $action == insmod ]] || continue
-    module=/modules/$(basename "$path" .zst)
-    [[ ! -e root$module ]] || continue
-    zstd -dc "$path" >"root$module"
-    printf 'insmod %s\n' "$module" >>root/load-modules
-done <modules
-if $networked; then cp -R client/etc/ssl root/etc/; fi
-printf 'root:x:0:0:root:/:/bin/sh\n' >root/etc/passwd
-printf 'root:x:0:\ndocker:x:999:\n' >root/etc/group
-printf '{"features":{"containerd-snapshotter":false}}\n' >root/etc/daemon.json
-cat >root/init <<'INIT'
-#!/bin/sh
-set -eu
-export PATH=/bin HOME=/
-mount -t proc proc /proc
-mount -t sysfs sysfs /sys
-mount -t devtmpfs devtmpfs /dev
-mkdir -p /dev/pts /dev/shm
-mount -t devpts devpts /dev/pts
-mount -t tmpfs tmpfs /dev/shm
-mount -t cgroup2 none /sys/fs/cgroup
-mount -t tmpfs tmpfs /var
-mount -t tmpfs tmpfs /run
-. /load-modules
-mkdir -p "$share"
-mount -t virtiofs -o ro,nodev,nosuid fixtures "$share"
-ip link set lo up
-# Move the control NIC out of Docker's namespace before starting it.
-# The relay shares the guest filesystem, not the workload network.
-unshare -n sh -ec '
-    : >/run/control-ready
-    until ip link show eth0 >/dev/null 2>&1; do sleep .05; done
-    ip link set eth0 up
-    ip addr add 10.0.2.15/24 dev eth0
-    socat -t 60 TCP4-LISTEN:3000,bind=10.0.2.15,reuseaddr,fork UNIX-CONNECT:/run/app.sock &
-    exec socat -t 60 TCP4-LISTEN:2375,bind=10.0.2.15,reuseaddr,fork UNIX-CONNECT:/run/docker.sock
-' &
-relay=$!
-until [ -f /run/control-ready ]; do sleep .05; done
-ip link set eth0 netns "$relay"
-# Only this fixed destination bridges the control and workload namespaces.
-socat -t 60 UNIX-LISTEN:/run/app.sock,fork TCP4:127.0.0.1:3000 &
-echo 1 >/proc/sys/net/ipv4/ip_forward
-set -- --bridge=none
-if [ "$egress" = host ]; then
-    ip link set eth1 up
-    ip addr add 10.0.3.15/24 dev eth1
-    ip route add default via 10.0.3.2
-    echo 'nameserver 10.0.3.3' >/etc/resolv.conf
-    # Docker's default bridge is needed by BuildKit RUN and docker run.
-    set --
-fi
-exec dockerd --config-file=/etc/daemon.json --host=unix:///run/docker.sock \
-    "$@" --firewall-backend=nftables --storage-driver=vfs
-INIT
-chmod 755 root/init
-(cd root && find . -print0 | cpio --quiet -o -0 -H newc) >guest.cpio
-printf 'Guest archive: %s MiB\n' "$(du -m guest.cpio | cut -f1)"
-
-}
-
 if $networked; then
     # Assemble a test client from installed binaries and public trust anchors.
     mkdir -p client/{bin,etc/ssl/certs}
@@ -159,9 +63,8 @@ if $networked; then
     while read -r lib; do cp -L --parents "$lib" client/; done <client-libs
     cp -L /etc/ssl/certs/ca-certificates.crt client/etc/ssl/certs/
 fi
-if ! $native; then prepare_guest; fi
 
-start_guest() {
+start_engine() {
     local mark=$1 checkout=$checkouts/$1 state network=$2 session owner=$$
     [[ $network == none || ( $network == host && $networked == true ) ]] || exit 2
     networks[$mark]=$network
@@ -185,24 +88,21 @@ start_guest() {
     session=$(python3 -ISB -c 'import secrets; print(secrets.token_hex(16))')
     sessions[$mark]=$session
     local started=$EPOCHREALTIME
-    if ! python3 -ISB "$engine" "$session" "$owner" "$checkout" "$network" "$prefix" "$backend"; then
+    if ! python3 -ISB "$engine" "$session" "$owner" "$checkout" "$network" "$prefix"; then
         if [[ -f $mark-slirp.log ]]; then tail -n 6 "$mark-slirp.log" >&2; fi
         head -n 8 "$mark.log" | cut -c1-300 >&2
         exit 1
     fi
     LC_ALL=C awk -v mark="$mark" -v start="$started" -v end="$EPOCHREALTIME" \
         'BEGIN {printf "%s engine ready in %.2fs\n", mark, end-start}'
-    # Check the service cgroup before attaching clients. The guest's
+    # Check the service cgroup before attaching clients. The engine's
     # memory-backed Docker storage is charged to this service, not the pane.
-    local scope quota period cpus=2 tasks=128 memory=$((2560 << 20))
-    if $native; then
-        tasks=1024
-        read -r cpus memory < <(python3 -ISB -c '
+    local scope quota period cpus memory tasks
+    read -r cpus memory tasks < <(python3 -ISB -c '
 import runpy, sys
 limits = runpy.run_path(sys.argv[1])
-print(limits["ENGINE_CPUS"], limits["ENGINE_MEMORY_GIB"] << 30)
+print(limits["ENGINE_CPUS"], limits["ENGINE_MEMORY_GIB"] << 30, limits["ENGINE_TASKS"])
 ' "${engine%/*}/../bin/.local/lib/sandbox/docker_session.py")
-    fi
     scope=$(<"$mark.scope")
     read -r quota period <"$scope/cpu.max"
     [[ $quota =~ ^[0-9]+$ && $quota -eq $((cpus * period)) ]]
@@ -216,7 +116,7 @@ print(limits["ENGINE_CPUS"], limits["ENGINE_MEMORY_GIB"] << 30)
 
 workspace() {
     "$launcher" --repo "$checkouts/$1" --network "${networks[$1]}" --workspace \
-        --docker-session "${sessions[$1]}" timeout 75 env MARK="$1" NATIVE="$native" bash -seuo pipefail -- "${@:2}"
+        --docker-session "${sessions[$1]}" timeout 75 env MARK="$1" bash -seuo pipefail -- "${@:2}"
 }
 
 # Compare socket inodes rather than connecting to any pre-existing services.
@@ -225,14 +125,12 @@ published_listeners() {
 }
 published_listeners >before
 for mark in alpha beta; do
-    start_guest "$mark" none
+    start_engine "$mark" none
     workspace "$mark" <<'TEST'
 [[ $ZIPLINE_SANDBOX_NETWORK == none && -S /run/agent/docker.sock && ! -e /var/run/docker.sock ]]
 docker version --format 'Sandbox Docker {{.Server.Version}}'
-if [[ $NATIVE == true ]]; then
-    docker info --format '{{json .SecurityOptions}}' | jq -e 'any(contains("rootless"))'
-fi
-# The reserved .invalid registry must fail in the guest, not hang or fall back.
+docker info --format '{{json .SecurityOptions}}' | jq -e 'any(contains("rootless"))'
+# The reserved .invalid registry must fail in the engine, not hang or fall back.
 status=0
 timeout 15 docker pull registry.invalid/fixture:cold >pull.log 2>&1 || status=$?
 [[ $status == 1 ]] && grep -Eq 'network is unreachable|no such host|connection refused|network unreachable' pull.log || {
@@ -256,30 +154,28 @@ docker compose exec -T --interactive=false mock /busybox sh -ec '
 ' </dev/null | grep -x read-only
 # Even the strongest container grant in this disposable rootless engine
 # must not upgrade the host's read-only input. Never use the workstation API.
-if [[ $NATIVE == true ]]; then
-    [[ $DOCKER_HOST == unix:///run/agent/docker.sock && ! -e /var/run/docker.sock ]]
-    status=0
-    docker run --privileged --rm --pull never --network none local/probe:offline /busybox true \
-        </dev/null >privileged.log 2>&1 || status=$?
-    [[ $status == 125 ]] && grep -q 'error mounting "sysfs".*operation not permitted' privileged.log || {
-        echo "Unexpected privileged startup result ($status)" >&2
-        tail -n 4 privileged.log >&2
-        exit 1
-    }
-    echo 'Privileged startup refused: writable sysfs unavailable.'
-    docker run --cap-add SYS_ADMIN --rm --pull never --network none \
-        --mount "type=bind,src=$PWD/mocks,dst=/input" -e MARK local/probe:offline /busybox sh -ec '
-        caps=$(/busybox grep ^CapEff: /proc/self/status | /busybox cut -f2)
-        test "$((0x$caps & 0x200000))" -ne 0
-        test "$(/busybox cat /input/wiremock/current)" = "$MARK"
-        if (echo changed >/input/wiremock/current) 2>/dev/null; then exit 1; fi
-        if (echo changed >/input/wiremock/added) 2>/dev/null; then exit 1; fi
-        if /busybox rm /input/wiremock/alias 2>/dev/null; then exit 1; fi
-        echo admin-input-read-only
-    ' </dev/null | grep -x admin-input-read-only
-fi
-# Bind sources are resolved by the guest daemon. Even a request for the
-# checkout parent must see only the synthetic guest tree, not host metadata.
+[[ $DOCKER_HOST == unix:///run/agent/docker.sock && ! -e /var/run/docker.sock ]]
+status=0
+docker run --privileged --rm --pull never --network none local/probe:offline /busybox true \
+    </dev/null >privileged.log 2>&1 || status=$?
+[[ $status == 125 ]] && grep -q 'error mounting "sysfs".*operation not permitted' privileged.log || {
+    echo "Unexpected privileged startup result ($status)" >&2
+    tail -n 4 privileged.log >&2
+    exit 1
+}
+echo 'Privileged startup refused: writable sysfs unavailable.'
+docker run --cap-add SYS_ADMIN --rm --pull never --network none \
+    --mount "type=bind,src=$PWD/mocks,dst=/input" -e MARK local/probe:offline /busybox sh -ec '
+    caps=$(/busybox grep ^CapEff: /proc/self/status | /busybox cut -f2)
+    test "$((0x$caps & 0x200000))" -ne 0
+    test "$(/busybox cat /input/wiremock/current)" = "$MARK"
+    if (echo changed >/input/wiremock/current) 2>/dev/null; then exit 1; fi
+    if (echo changed >/input/wiremock/added) 2>/dev/null; then exit 1; fi
+    if /busybox rm /input/wiremock/alias 2>/dev/null; then exit 1; fi
+    echo admin-input-read-only
+' </dev/null | grep -x admin-input-read-only
+# Bind sources are resolved by the engine daemon. Even a request for the
+# checkout parent must see only the synthetic engine tree, not host metadata.
 docker run --rm --pull never --network none --mount "type=bind,src=$PWD,dst=/tree" \
     -e MARK local/probe:offline /busybox sh -ec '
     test "$(/busybox cat /tree/mocks/test-data.sql)" = "$MARK"
@@ -299,8 +195,6 @@ done
 published_listeners >after
 comm -13 before after >unexpected
 [[ ! -s unexpected ]] || { echo 'Unexpected host listener on 3000 or 3011' >&2; exit 1; }
-python3 -ISB "$ports_test"
-
 # A real host listener with a positive control. A connection after the
 # self-check is unexpected, even if a client reports failure afterwards.
 python3 -ISB - <<'PY' >port &
@@ -327,7 +221,7 @@ for mark in alpha beta; do
     grep -q 'Docker session unavailable' wrong.log
     workspace "$mark" "$other" "$canary_port" <<'TEST'
 docker compose exec -T --interactive=false mock /busybox cat /input/alias </dev/null | grep -x "$MARK-edited"
-# The other checkout exists on the host but not inside this guest.
+# The other checkout exists on the host but not inside this engine.
 if docker run --rm --pull never --network none \
     --mount "type=bind,src=${PWD%/*}/$1/mocks,dst=/other" local/probe:offline /busybox true \
     </dev/null >bind.log 2>&1; then exit 1; fi
@@ -348,7 +242,7 @@ docker compose exec -T --interactive=false -e OTHER="$1" -e PORT="$2" app /busyb
     if /busybox nc -zw 2 192.0.2.1 80; then exit 1; fi
     echo isolated
 ' </dev/null | grep -x isolated
-# Even host networking refers to the isolated guest, not the relay namespace.
+# Even host networking refers to the isolated engine, not the workstation.
 docker run --rm --pull never --network host -e PORT="$2" local/probe:offline /busybox sh -ec '
     test ! -e /sys/class/net/eth0
     /busybox nc -zw 2 127.0.0.1 3000
@@ -368,7 +262,7 @@ done
 assert_revoked() {
     local mark=$1 scope i
     scope=$(<"$mark.scope")
-    for ((i=0; i<80; i++)); do [[ ! -d $scope && ! -e ports-$mark ]] && break; sleep .1; done
+    for ((i=0; i<80; i++)); do [[ ! -d $scope ]] && break; sleep .1; done
     [[ ! -d $scope && ! -e /run/user/$EUID/sandbox-docker.${sessions[$mark]} ]] || {
         echo "$mark service or endpoint survived teardown" >&2
         exit 1
@@ -397,7 +291,7 @@ TEST
     assert_revoked "$mark"
 done
 if $networked; then
-    start_guest online host
+    start_engine online host
     cp -R client "$checkouts/online/client"
     workspace online "$canary_port" <<'TEST'
 [[ $ZIPLINE_SANDBOX_NETWORK == host && -S /run/agent/docker.sock && ! -e /var/run/docker.sock ]]
@@ -413,7 +307,7 @@ docker build --no-cache --progress plain -t local/egress:test .
 docker run --rm --pull never local/egress:test /bin/curl -qfsS --max-time 12 \
     --cacert /etc/ssl/certs/ca-certificates.crt https://registry.npmjs.org/is-number/7.0.0 \
     </dev/null | jq -e '.name == "is-number" and .version == "7.0.0"'
-# Check the live host canary and relay port from the guest workload namespace.
+# Check the live host canary from the engine workload namespace.
 tar cf - -C .. busybox | docker import - local/check:test
 docker run --rm --pull never --network host -e PORT="$1" local/check:test /busybox sh -ec '
     test ! -e /sys/class/net/eth0
@@ -426,11 +320,10 @@ touch passed
 TEST
     [[ -f $checkouts/online/client/passed ]]
     kill -0 "${pids[canary]}"
-    echo 'Networked guest pull, BuildKit RUN and container HTTPS passed.'
-    if $native; then
-        # Target only the exact binary inside this disposable service. The
-        # pidfd pins its identity even if the helper exits during the test.
-        python3 -ISB - "$(<online.scope)" "${sessions[online]}" "$prefix/bin/slirp4netns" "${engine%/*}" <<'PY'
+    echo 'Networked engine pull, BuildKit RUN and container HTTPS passed.'
+    # Target only the exact binary inside this disposable service. The
+    # pidfd pins its identity even if the helper exits during the test.
+    python3 -ISB - "$(<online.scope)" "${sessions[online]}" "$prefix/bin/slirp4netns" "${engine%/*}" <<'PY'
 import signal, sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[4])
@@ -439,27 +332,26 @@ scope = Path(sys.argv[1])
 assert scope.name == f'sandbox-docker.{sys.argv[2]}.service'
 signal.pidfd_send_signal(service_process(scope, sys.argv[3]), signal.SIGKILL)
 PY
-        expired=${sessions[online]}
-        assert_revoked online
-        echo 'Network helper failure revoked the native session.'
-        # Reuse the checkout, never the service ID, after a crash. Use a new
-        # worker directory for this launch's logs and private socket links.
-        mkdir recovery
-        sessions[online]=$(python3 -ISB -c 'import secrets; print(secrets.token_hex(16))')
-        (cd recovery && python3 -ISB "$engine" "${sessions[online]}" "$$" \
-            "$checkouts/online" host "$prefix" "$backend")
-        if "$launcher" --repo "$checkouts/online" --workspace --network host \
-            --docker-session "$expired" true 2>expired.log; then exit 1; fi
-        grep -q 'Docker session unavailable' expired.log
-        workspace online <<'TEST'
+    expired=${sessions[online]}
+    assert_revoked online
+    echo 'Network helper failure revoked the native session.'
+    # Reuse the checkout, never the service ID, after a crash. Use a new
+    # worker directory for this launch's logs and cgroup record.
+    mkdir recovery
+    sessions[online]=$(python3 -ISB -c 'import secrets; print(secrets.token_hex(16))')
+    (cd recovery && python3 -ISB "$engine" "${sessions[online]}" "$$" \
+        "$checkouts/online" host "$prefix")
+    if "$launcher" --repo "$checkouts/online" --workspace --network host \
+        --docker-session "$expired" true 2>expired.log; then exit 1; fi
+    grep -q 'Docker session unavailable' expired.log
+    workspace online <<'TEST'
 docker info --format '{{json .SecurityOptions}}' | jq -e 'any(contains("rootless"))'
 if docker image inspect local/egress:test >/dev/null 2>&1; then exit 1; fi
 docker pull docker.io/library/hello-world:latest
 TEST
-        systemctl --user stop "sandbox-docker.${sessions[online]}.service"
-        (cd recovery && assert_revoked online)
-        unset 'sessions[online]'
-        echo 'Fresh Networked session passed; expired access stayed revoked.'
-    fi
+    systemctl --user stop "sandbox-docker.${sessions[online]}.service"
+    (cd recovery && assert_revoked online)
+    unset 'sessions[online]'
+    echo 'Fresh Networked session passed; expired access stayed revoked.'
 fi
-printf 'Disposable Docker checks passed (%s).\n' "$backend"
+echo 'Disposable rootless Docker checks passed.'
