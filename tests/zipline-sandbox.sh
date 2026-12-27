@@ -68,6 +68,180 @@ done
     git -C "$one/main" -c user.name=Test -c user.email=test@example.invalid commit -qam update
     sync_worktree "$main" main
     [[ $(<"$main/content") == updated && ! -e $HOOK_LOG ]]
+
+    # Environment from a different Git process must not redirect -C or
+    # change which index status checks. Leave the calling environment intact.
+    echo dirty >>"$tree/content"
+    (
+        export GIT_DIR=$one/main/.git GIT_WORK_TREE=$one/main GIT_INDEX_FILE=$fixture/other-index
+        [[ $(git -C "$tree" branch --show-current) == main ]]
+        [[ $(branch_for_worktree "$tree") == new-topic ]]
+        [[ $(zipline_git -C "$tree" status --porcelain) == ' M content' ]]
+        [[ $GIT_WORK_TREE == "$one/main" && ! -e $GIT_INDEX_FILE ]]
+    )
+    # A replacement commit must not affect Zipline's ancestry checks.
+    git -C "$main" replace HEAD HEAD~1
+    git -C "$main" merge-base --is-ancestor refs/heads/new-topic HEAD && exit 1
+    [[ $? == 1 ]]
+    zipline_git -C "$main" merge-base --is-ancestor refs/heads/new-topic HEAD
+    git -C "$main" replace -d HEAD
+)
+
+# Exercise SSH without a real client, account, agent or network. The fake
+# transport runs upload-pack only on the fixed local repository, never argv.
+(
+    export HOME=$fixture GIT_SSH=$fixture/fake-ssh GIT_SSH_VARIANT=ssh FIXTURE_ORIGIN=$one/main
+    unset SSH_AUTH_SOCK GIT_SSH_COMMAND GIT_ASKPASS SSH_ASKPASS
+    cat >"$GIT_SSH" <<'SSH'
+#!/usr/bin/bash
+printf 'called\n' >>"$HOME/transport"
+exec /usr/bin/git-upload-pack "$FIXTURE_ORIGIN"
+SSH
+    chmod +x "$GIT_SSH"
+    remote=ssh://git@fixture.invalid/repo
+    main=$(setup_bare_repo "$remote" "$WORKSPACES/private")
+    [[ $(<"$main/content") == updated && -s $fixture/transport ]]
+    rm "$fixture/transport"
+    if GIT_ALLOW_PROTOCOL='file' fetch_origin "$main"; then exit 1; fi
+    [[ ! -e $fixture/transport ]]
+    git -C "$main" config protocol.ssh.allow never
+    if fetch_origin "$main"; then exit 1; fi
+    [[ ! -e $fixture/transport ]]
+    git -C "$main" config --unset protocol.ssh.allow
+    fetch_origin "$main"
+    [[ -s $fixture/transport ]]
+
+    # An absent blob in a partial clone normally starts an implicit fetch.
+    # Worktree creation must fail instead of invoking the transport or
+    # leaving a usable-looking checkout. The control fetches the same blob.
+    git -C "$FIXTURE_ORIGIN" config uploadpack.allowFilter true
+    partial=$fixture/partial
+    git clone --filter=blob:none --no-checkout "$remote" "$partial"
+    rm "$fixture/transport"
+    if zipline_git -C "$partial" worktree add --detach "$fixture/incomplete" HEAD; then exit 1; fi
+    [[ ! -e $fixture/transport && ! -e $fixture/incomplete ]]
+    [[ $(git -C "$partial" show HEAD:content) == updated && -s $fixture/transport ]]
+
+    # Even a configured recursive fetch may not contact submodule remotes.
+    git -C "$main" -c protocol.file.allow=always submodule add -q "$two/main" child
+    git -C "$main/child" remote set-url origin "$remote"
+    git -C "$main" config fetch.recurseSubmodules true
+    git -C "$main" remote set-url origin "$FIXTURE_ORIGIN"
+    rm "$fixture/transport"
+    fetch_origin "$main"
+    [[ ! -e $fixture/transport ]]
+    git -C "$main" fetch origin
+    [[ -s $fixture/transport ]]
+    if zipline_git -C "$main" status --porcelain --ignore-submodules=none; then exit 1; fi
+    git -C "$main" -c user.name=Test -c user.email=test@example.invalid commit -qm submodule
+    if zipline_git -C "$main" worktree add --detach "$fixture/submodules" HEAD; then exit 1; fi
+    [[ ! -e $fixture/submodules ]]
+)
+
+# Replace just the HTTPS transport in this fixture. Run a real Git credential
+# lookup with synthetic helpers and no sockets, secrets or real account.
+(
+    export HOME=$fixture GIT_EXEC_PATH=$fixture/helpers GIT_ASKPASS=$fixture/askpass
+    unset SSH_AUTH_SOCK SSH_ASKPASS
+    mkdir "$GIT_EXEC_PATH"
+    cat >"$GIT_EXEC_PATH/git-remote-https" <<'SH'
+#!/usr/bin/bash
+touch "$HOME/https-called"
+printf 'url=https://fixture.invalid/\n\n' | git credential fill >/dev/null
+exit 1
+SH
+    cat >"$GIT_EXEC_PATH/git-remote-canary" <<'SH'
+#!/usr/bin/bash
+touch "$HOME/remote-called"
+exit 1
+SH
+    cat >"$GIT_ASKPASS" <<'SH'
+#!/usr/bin/bash
+touch "$HOME/askpass-called"
+echo synthetic
+SH
+    chmod +x "$GIT_EXEC_PATH"/* "$GIT_ASKPASS"
+    repo=$fixture/credentials
+    git init -qb main "$repo"
+    git -C "$repo" remote add origin https://fixture.invalid/repo
+    # shellcheck disable=SC2016
+    git -C "$repo" config credential.https://fixture.invalid.helper '!touch "$HOME/credential-called"'
+    if fetch_origin "$repo"; then exit 1; fi
+    [[ -e $fixture/https-called && ! -e $fixture/credential-called && ! -e $fixture/askpass-called ]]
+    git -C "$repo" fetch origin && exit 1
+    [[ -e $fixture/credential-called && -e $fixture/askpass-called ]]
+    git -C "$repo" remote set-url origin canary::synthetic
+    if GIT_ALLOW_PROTOCOL=canary:https fetch_origin "$repo"; then exit 1; fi
+    [[ ! -e $fixture/remote-called ]]
+    git -C "$repo" fetch origin && exit 1
+    [[ -e $fixture/remote-called ]]
+)
+
+# Test live, incoming and unconfigured LFS attributes. A failed check must
+# leave user edits intact and must not advance HEAD or create a worktree.
+(
+    export HOME=$fixture
+    source_dir=$fixture/attributes
+    git init -qb main "$source_dir"
+    mkdir "$source_dir/nested"
+    printf 'original\n' >"$source_dir/nested/content"
+    git -C "$source_dir" add .
+    git -C "$source_dir" -c user.name=Test -c user.email=test@example.invalid commit -qm original
+    managed=$WORKSPACES/attributes
+    main=$(setup_bare_repo "$source_dir" "$managed")
+    original=$(git -C "$main" rev-parse HEAD)
+    for action in clean smudge; do
+        # shellcheck disable=SC2016
+        git -C "$main" config "filter.canary.$action" 'touch "$HOME/filter-called"; cat'
+    done
+    [[ -z $(zipline_git -C "$main" status --porcelain) ]]
+    echo 'content filter=canary' >"$main/nested/.gitattributes"
+    echo edited >>"$main/nested/content"
+    if zipline_git -C "$main" status --porcelain; then exit 1; fi
+    [[ ! -e $fixture/filter-called ]]
+    git -C "$main" status --porcelain >/dev/null
+    [[ -e $fixture/filter-called ]]
+    rm "$fixture/filter-called" "$main/nested/.gitattributes"
+    echo updated >"$source_dir/nested/content"
+    git -C "$source_dir" -c user.name=Test -c user.email=test@example.invalid commit -qam update
+    sync_worktree "$main" main
+    [[ $(git -C "$main" rev-parse HEAD) == "$original" && $(tail -n1 "$main/nested/content") == edited ]]
+    git -C "$main" restore nested/content
+    sync_worktree "$main" main
+    [[ $(<"$main/nested/content") == updated ]]
+    before=$(git -C "$main" rev-parse HEAD)
+    tree=$(prepare_worktree "$managed" cleanup "$managed/cleanup" false)
+    for flag in assume-unchanged skip-worktree; do
+        git -C "$tree" update-index "--$flag" nested/content
+        echo hidden >>"$tree/nested/content"
+        [[ -z $(git -C "$tree" status --porcelain) ]]
+        if worktree_keep_reason "$ctx" "$managed" "$tree" cleanup; then exit 1; fi
+        if zipline_git -C "$managed/.bare" worktree remove -- "$tree"; then exit 1; fi
+        [[ $(tail -n1 "$tree/nested/content") == hidden ]]
+        git -C "$tree" update-index "--no-$flag" nested/content
+        [[ $(worktree_keep_reason "$ctx" "$managed" "$tree" cleanup) == 'uncommitted, untracked or ignored files' ]]
+        git -C "$tree" restore nested/content
+    done
+    # A lost remote must not authorize cleanup from stale tracking refs.
+    git -C "$tree" remote set-url origin "$fixture/missing"
+    [[ $(worktree_keep_reason "$ctx" "$managed" "$tree" cleanup) == 'cannot verify commits on origin' ]]
+    git -C "$tree" remote set-url origin "$source_dir"
+    reason=$(worktree_keep_reason "$ctx" "$managed" "$tree" cleanup)
+    [[ -z $reason ]]
+    zipline_git -C "$managed/.bare" worktree remove -- "$tree"
+    [[ ! -e $tree ]]
+    for driver in canary lfs; do
+        echo "content filter=$driver" >"$source_dir/nested/.gitattributes"
+        echo changed >>"$source_dir/nested/content"
+        git -C "$source_dir" add .
+        git -C "$source_dir" -c user.name=Test -c user.email=test@example.invalid commit -qm "$driver"
+        sync_worktree "$main" main
+        [[ $(git -C "$main" rev-parse HEAD) == "$before" && $(<"$main/nested/content") == updated ]]
+        if zipline_git -C "$managed" worktree add --detach "$fixture/filtered" refs/remotes/origin/main; then exit 1; fi
+        [[ ! -e $fixture/filtered && ! -e $fixture/filter-called ]]
+    done
+    git -C "$main" worktree add -q --detach "$fixture/control" refs/remotes/origin/main~1
+    [[ -e $fixture/filter-called ]]
 )
 remember_state() {
     local hash path

@@ -95,6 +95,16 @@ class InstalledDoctorTest(DoctorFixture):
 
 
 class DoctorTest(DoctorFixture):
+    def test_missing_docker_plugins_are_optional(self):
+        with (patch.object(sys, 'path', [str(BIN / 'lib/zipline'), *sys.path]),
+              patch.object(doctor, 'executable', side_effect=lambda path: path.name == 'rootlesskit'),
+              patch('docker_shell.preflight') as check):
+            report, output = self.probe(doctor.docker_checks, self.home)
+        self.assertEqual(report.errors, 0)
+        for name in ('docker-compose', 'docker-buildx'):
+            self.assertIn('WARN  ' + name, output)
+        check.assert_called_once_with('host')
+
     def test_pin_and_optional_cache(self):
         def file(name, data=''):
             path = self.home / name

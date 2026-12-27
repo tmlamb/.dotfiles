@@ -1,6 +1,6 @@
 # Sandbox recovery and security checks
 
-This is a recovery checklist, **not yet a one-command OS bootstrap**. See [Phase 4C](sandbox-plan.md#phase-4c---hardening-upgrades-and-reinstall-recovery) for outstanding work and [sandbox usage](sandbox.md) for the actual grants.
+This is a recovery checklist, **not yet a one-command OS bootstrap**. See [Phase 8](sandbox-plan.md#phase-8---final-acceptance-and-recovery) for remaining acceptance checks and [sandbox usage](sandbox.md) for the actual grants.
 
 ## Before a wipe or a public push
 
@@ -15,7 +15,7 @@ This is a recovery checklist, **not yet a one-command OS bootstrap**. See [Phase
 
 Use `--tags node,zsh -K` for user runtimes and shell profiles. Corepack and the offline tests share [`arch/pnpm.versions`](../arch/pnpm.versions). Install managed Pi and restore editor plugins and other local resources separately. Run `ansible-playbook local.yml --tags sandbox` to opt into socket activation and validation, or `--tags doctor` for diagnostics only. Run the verification suite before restoring private projects.
 
-**Clean-host acceptance:** rehearse on a disposable account first, then a fresh Arch installation. Record both Git revisions, kernel and package versions, skipped fixtures and failures. Do not restore private keys, Pi credentials, project state or existing tmux sessions for this test.
+**Clean-host acceptance:** rehearse on a disposable account first, then a fresh Arch installation. A temporary `HOME` on the current host is useful for link tests, but shares the same UID, packages and kernel. Never enable the broker or provision the workstation against an alternate `HOME`. Record both Git revisions, kernel and package versions, skipped fixtures and failures. Do not restore private keys, Pi credentials, project state or existing tmux sessions for this test.
 
 1. Preview and apply the development profiles with `-e dotfiles_folders=bin,pi-broker,pi,tmux,nvim,zsh,personal` on the `dotfiles` tag. Check a second run for unexpected changes. Avoid the untagged workstation playbook. Follow the runtime and broker steps above, install extension dependencies with `npm --prefix pi ci --ignore-scripts --no-audit --no-fund` from `~/.dotfiles`, then run `sandbox doctor` and `bash tests/verify-sandbox.sh`.
 2. Test Restricted first. Check Networked separately with working TUN and a public endpoint that needs no credentials. Reopen panes after network or VPN changes. Confirm forwarding requires an explicit grant. Do not use a real LAN service to test isolation.
@@ -50,7 +50,7 @@ First decide whether this is drift or a regression. If the new release works but
 1. **Preserve a baseline.** Before upgrades, record the known-good dotfiles and Ansible commits, `sandbox doctor` summary, `node --version`, `npm --version` and test results privately. After failure, capture the same information and the failed check. Save unsaved buffers, review staged, unstaged and untracked work and back it up privately. Do not commit credentials or use `git reset --hard`.
 2. **Quiesce the affected processes.** Finish or cancel turns and close the affected Pi processes and workspace panes. For broker or managed-runtime rollback, stop activation as well as the service: `systemctl --user stop pi-broker.socket pi-broker.service`. This does not disable login activation. Old panes cannot reuse a replaced socket.
 3. **Restore only the broken layer.** Use a reviewed revision compatible with the other components. If the broker or launcher changed, revert the offending code and unit changes in the trusted dotfiles checkout, preview `./install`, then `./install --apply` if links need repair. Reload the user manager with `systemctl --user daemon-reload` for unit changes. If only extension dependencies regressed, restore the matching reviewed `pi/package.json` and `pi/package-lock.json` together after saving local edits. Run `npm --prefix pi ci --ignore-scripts --no-audit --no-fund` to recreate `pi/node_modules` (add `--offline` if cached). Don't restore old authentication, trust or project state as part of a code rollback.
-4. **Managed Pi only:** the 1.11.0 installer retains the release running the update and selects a release with `current-version`. Check the layout before relying on this. Select a trusted, compatible release that still meets the security requirements. In particular, do not assume 1.10.0 or 1.11.0 is safe just because it was retained. If no acceptable release is available, keep the service stopped and repair through a reviewed upstream installation.
+4. **Managed Pi only:** check that the installer retained the previous release and still uses `current-version` before relying on selector rollback. Select a trusted, compatible release that still meets the security requirements. In particular, do not assume 1.10.0 or 1.11.0 is safe just because it was retained. If no acceptable release is available, keep the service stopped and repair through a reviewed upstream installation.
 
    For this managed layout only, set `previous` to the reviewed version recorded before the failed upgrade. This Bash block checks the retained CLI and SDK and atomically replaces only the version selector. It does not modify either release or any credentials.
 
@@ -72,7 +72,7 @@ First decide whether this is drift or a regression. If the new release works but
 
 5. **Verify before returning to work.** From the trusted clone, run `bash tests/verify-sandbox.sh --portable`. Start the socket if stopped (`systemctl --user start pi-broker.socket`), check `sandbox doctor`, then run the full suite. Resolve any remaining mismatch before starting work. Use `pi-update --sync` only if the managed release is the intended target; it may rewrite clean dependency files. Reopen a disposable Restricted pane and recheck the broker version after activation, isolation and inference before reopening real sessions. A failed gate means stop and investigate, not silent fallback.
 
-The updater fixture rehearses failure, selector replacement and detection of a stale installed SDK with synthetic files. It does not downgrade the live account, exercise old session formats or prove an actual OS rollback.
+The [local rollback rehearsal](sandbox-plan.md#local-upgrade-baseline) restored a broken launcher and repaired a missing link in a disposable clone. The updater fixture separately rehearses failure, selector replacement and detection of a stale installed SDK with synthetic files. It does not downgrade the live account, exercise old session formats or prove an actual OS rollback.
 
 ## Disk limits
 
@@ -84,6 +84,21 @@ Keep the current mount policy unchanged. If a hard limit becomes necessary, firs
 
 Run the suite before and after kernel, systemd, Bubblewrap, Pi, Node, tmux, fzf or profile updates. Reboot for the new kernel; test new processes, not just an old tmux server or resident broker. Use [pi-update](sandbox.md#updating-pi) for Pi upgrades, or `pi-update --sync` after an external upgrade. Confirm the managed SDK, broker and extension target with `sandbox doctor`. Reopen old Pi panes. If a security check regresses, stop launching affected sessions and repair or roll back to a supported combination. Do not bypass the launcher. Record versions, the failing check and a minimal synthetic reproducer, not a dump of the real environment.
 
+Compare with the [last recorded baseline](sandbox-plan.md#local-upgrade-baseline). For additional concurrency coverage, repeat this group from the trusted dotfiles root after the normal suite. These tests use synthetic repositories, private sessions and fake providers. The Docker tests below exercise activation and cleanup without sending workloads to a real engine; use the optional native checks above for that.
+
+```bash
+(
+    set -e
+    for round in 1 2 3; do
+        echo "Pressure round $round"
+        python3 -ISB tests/sandbox-lifecycle.py -v
+        node --test --test-name-pattern='^broker pressure$' tests/pi-broker.mjs
+        python3 -ISB tests/zipline-docker.py
+        python3 -ISB tests/docker-supervisor.py
+    done
+)
+```
+
 | Open-source tool | What it checks here | Limit |
 | --- | --- | --- |
 | `systemd-analyze --user verify` | Unit parsing and dependencies in the suite | Not proof of activation or runtime permissions |
@@ -91,7 +106,7 @@ Run the suite before and after kernel, systemd, Bubblewrap, Pi, Node, tmux, fzf 
 | libcap `capsh`, util-linux `findmnt`, procfs | Effective capabilities, mount flags, namespace identities, no-new-privileges and seccomp at runtime | Recheck each permission-bearing role, not just one process |
 | ShellCheck | Launcher, tests and Zipline shell integration | Cannot establish runtime isolation |
 | Gitleaks | Redacted checks of staged diff and local history patches | Not untracked files, full binary history or a personal metadata review |
-| Semgrep and OSV-Scanner | Local Python and Node shell invocation rules and npm advisories for `pi/package-lock.json` | Not a full code audit; coverage depends on rules, lockfiles and database freshness |
+| Semgrep and OSV-Scanner | Local Python and Node shell invocation rules; separate npm advisory checks for the extension lock and selected managed Pi lock | Not a full code audit; coverage depends on rules, lockfiles and database freshness |
 
 On systemd 262, `systemd-analyze --user security pi-broker.service` went from **8.6 to 1.9 exposure** after hardening. The restarted service returned a nonempty local catalog. The unit integration test uses temporary user units, a fake account and the real SDK; it does not establish live inference or OAuth compatibility. Check that an updated systemd supports `PrivatePIDs=yes` and run `systemctl --user daemon-reload` before restarting the service when idle. The shipped broker shares the writable Pi agent directory for credential lock coordination; see [broker restrictions](sandbox.md#setup). This is a prioritized review of a trusted host process with provider access, not a probability of compromise. Some system-service controls do not apply to an unprivileged user manager. Inspect the actual service, socket permissions and drop-ins; verify changes with fake-provider tests and normal OAuth renewal. Do not blindly apply a hardening preset.
 

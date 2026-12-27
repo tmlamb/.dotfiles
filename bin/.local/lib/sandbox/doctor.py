@@ -171,6 +171,10 @@ def docker_checks(report, home):
     # lease, connect to a socket or start a service from diagnostics.
     if not executable(Path('/usr/bin/rootlesskit')):
         return
+    # Missing client plugins limit Compose/builds, not the engine itself.
+    for plugin in ('docker-compose', 'docker-buildx'):
+        report.check(executable(Path('/usr/lib/docker/cli-plugins') / plugin), plugin,
+                     f'install {plugin} via Ansible tag sandbox_docker', optional=True)
     sys.path.insert(0, str(LIB.parent / 'zipline'))
     helpers = ('zipline/docker.py', 'zipline/docker_forward.py', 'zipline/docker_shell.py',
                'sandbox/docker_session.py', 'sandbox/docker_engine.py', 'sandbox/docker_inputs.py')

@@ -31,8 +31,9 @@ def diagnostics():
         else:
             raise AssertionError(f'expected Docker diagnostic: {reason}')
 
-    with patch('os.access', side_effect=lambda path, mode: path.name != 'dockerd'):
-        refused('none', '/usr/bin/dockerd; see Ansible tag sandbox_docker')
+    for tool in ('rootlesskit', 'dockerd', 'docker', 'newuidmap', 'newgidmap', 'containerd', 'runc'):
+        with patch('os.access', side_effect=lambda path, mode: path.name != tool):
+            refused('none', f'/usr/bin/{tool}; see Ansible tag sandbox_docker')
     ids = subprocess.CompletedProcess([], 0, '0: user 100000 65536\n')
     short = subprocess.CompletedProcess([], 0, '0: user 100000 65535\n')
     for missing in ('slirp4netns', 'nft'):
@@ -95,6 +96,57 @@ def idle(directory):
     assert len(names) == 2 and not {'dockerd', 'rootlesskit', 'slirp4netns'}.intersection(names), names
     print(f'Idle service: {int((cgroup / "memory.current").read_text()) / 2**20:.1f} MiB, {names}')
     return cgroup
+
+
+def interrupt_startup(root, server, pane, scope, target):
+    """Interrupt a real first request, targeting only the new test service."""
+    from docker_shell import preflight
+    # slirp can signal readiness before the host even sees its PID. Hold
+    # that single acknowledgment in a test worker, not in production.
+    worker = (__file__, 'hold-network') if target == 'slirp4netns' else (lib / 'docker_shell.py',)
+    token = acquire(server, pane, scope, *worker, preflight=preflight)
+    runtime = Path(f'/run/user/{os.getuid()}/sandbox-docker.{token}')
+    group = idle(runtime)
+    alias = root / ('startup-' + target)
+    alias.symlink_to(next(runtime.glob('*-*/engine.sock')))
+    with socket.socket(socket.AF_UNIX) as client:
+        client.settimeout(8)
+        client.connect(str(alias))
+        client.sendall(b'GET /_ping HTTP/1.0\r\n\r\n')
+        # Poll only during this brief fault-injection window. Pin the PID,
+        # then recheck membership before signaling it, never use pkill.
+        deadline = time.monotonic() + 6
+        while time.monotonic() < deadline:
+            for pid in (group / 'cgroup.procs').read_text().split():
+                try:
+                    name = Path(f'/proc/{pid}/comm')
+                    if name.read_text().strip() != target:
+                        continue
+                    fd = os.pidfd_open(int(pid))
+                    try:
+                        if pid not in (group / 'cgroup.procs').read_text().split():
+                            continue
+                        if name.read_text().strip() != target:
+                            continue
+                        signal.pidfd_send_signal(fd, signal.SIGKILL)
+                        break
+                    finally:
+                        os.close(fd)
+                except (FileNotFoundError, ProcessLookupError):
+                    continue
+            else:
+                time.sleep(.002)
+                continue
+            break
+        else:
+            raise AssertionError(f'never observed {target} during activation')
+        try:
+            assert not client.recv(1), 'interrupted startup answered the request'
+        except ConnectionResetError:
+            pass
+    wait(lambda: not group.exists() and not runtime.exists())
+    assert not alias.exists()
+    print(f'Interrupted {target} startup: client disconnected, service and endpoints removed.')
 
 
 def parallel_builds(checkout, cgroup, run, pane):
@@ -261,6 +313,9 @@ def exercise(root, prefix, networked):
         t('unlink-window', '-t', 'keep:20')
         t('set-option', '-g', 'remain-on-exit', 'failed')
         t('set-hook', '-g', 'session-closed[47]', 'set-option -g @unrelated-hook ran')
+        if prefix:
+            for target in ('rootlesskit', 'dockerd'):
+                interrupt_startup(root, server, first, scope, target)
         second = placeholder()
         launch(first)
         launch(second)
@@ -361,6 +416,8 @@ def exercise(root, prefix, networked):
         if networked:
             scope = changed
         sid, last = session('renamed')
+        if networked:
+            interrupt_startup(root, server, last, scope, 'slirp4netns')
         launch(last)
         ready(last, 'online' if networked else 'reopened')
         reopened = lease()
@@ -450,7 +507,16 @@ def exercise(root, prefix, networked):
 
 
 if __name__ == '__main__':
-    if sys.argv[1:2] == ['--serve']:
+    if sys.argv[1:2] == ['--serve'] and sys.argv[-1] == 'hold-network':
+        from unittest.mock import patch
+        import docker_engine
+        from docker_shell import serve
+        from egress import slirp
+        # Keep stdin as the real bootstrap channel, but direct the readiness
+        # byte to stdout (/dev/null). Docker must still be waiting when killed.
+        with patch.object(docker_engine, 'slirp', lambda user, router, ready, prefix: slirp(user, router, 1, prefix)):
+            serve(sys.argv[2:-1])
+    elif sys.argv[1:2] == ['--serve']:
         fake_service()
     elif sys.argv[1:2] == ['--shell']:
         fake_shell()

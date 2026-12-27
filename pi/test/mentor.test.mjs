@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { cpSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -80,8 +80,12 @@ test('startup flag persists; reload restores original tools; explicit off surviv
 });
 
 test('plan prompts and execution menu pause in either extension load order', async t => {
-	const dir = mkdtempSync(join(import.meta.dirname, 'plan-'));
-	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	// Patch only the disposable copy, even when the checkout is read-only.
+	const root = mkdtempSync(join(tmpdir(), 'mentor-plan-'));
+	t.after(() => rmSync(root, { recursive: true, force: true }));
+	const dir = join(root, 'plan');
+	writeFileSync(join(root, 'package.json'), '{"type":"module"}');
+	symlinkSync(join(import.meta.dirname, '../node_modules'), join(root, 'node_modules'), 'dir');
 	cpSync('node_modules/@earendil-works/pi-coding-agent/examples/extensions/plan-mode', dir, { recursive: true });
 	execFileSync('patch', ['-p2', '-d', dir, '-i', join(import.meta.dirname, '../.pi/agent/extensions/mentor/plan-mode.patch')]);
 	const { default: plan } = await import(join(dir, 'index.ts'));

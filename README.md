@@ -23,7 +23,7 @@ Update managed Pi from an idle host terminal with `pi-update`. If you already us
 
 ## Zipline
 
-`zipline` (`zl` in Zsh) opens directories, Git worktrees and multi-repository contexts in tmux. Run `zl help` for commands. Install the `bin` Stow package to get the launcher and its Bash libraries together. Requires Bash 4+, Git, jq, fzf and tmux. Zipline uses pane IDs rather than assuming a particular first window number. GitHub CLI is only needed to populate the GitHub repository picker.
+`zipline` (`zl` in Zsh) opens directories, Git worktrees and multi-repository contexts in tmux. Run `zl help` for commands. Install the `bin` Stow package to get the launcher and its Bash libraries together. Requires Bash 4.3+, current Git, GNU awk, jq, fzf and tmux. Zipline uses pane IDs rather than assuming a particular first window number. GitHub CLI is only needed to populate the GitHub repository picker.
 
 In an agent-enabled sandboxed Zipline session, **prefix then Ctrl-P** opens a new sandboxed Pi window with the same directory, worktree or context. Use `/resume` in Pi to choose a saved conversation. `prefix p` always selects the previous window.
 
@@ -40,7 +40,7 @@ npm run typecheck
 - **Ctrl-F** or `zl`: pick a workspace. Matching tmux sessions appear first, followed by matching directories. **Ctrl-X** closes the highlighted session. Closing the current session returns you to the previous one; closing another keeps the current search. **Ctrl-N** clones a repository; **Ctrl-G** creates a context. When creating a context or adding repositories to one, use **Tab** to select multiple repositories and **Enter** to confirm. **Ctrl-N** clones a repository and returns to the refreshed list with prior selections intact.
 - **prefix P** and **prefix A** open the `probable-pitcher` and `activity-log-tracker` worktree pickers in temporary tmux windows. They request Restricted mode by default. Use the main picker to choose another mode.
 - `zl ./path`: open a directory directly. A bare project root opens its worktree picker.
-- `zl clone`: select a cached repository, refresh with **Ctrl-R**, or enter a URL with **Ctrl-N**.
+- `zl clone`: select a cached repository, refresh with **Ctrl-R**, or enter a URL with **Ctrl-N**. Use SSH for private repositories. Zipline supports public HTTPS and trusted local repositories, not Git credential helpers, filter-dependent checkouts or submodules. See [host Git controls and recovery](docs/sandbox.md#zipline-host-git).
 - `zl worktree`: select a worktree. **Ctrl-N** adds a worktree; **Ctrl-N** again creates a branch.
 - **Ctrl-E** in the workspace picker: edit the current context when launched from its directory or a member worktree. `zl context` manages the current or associated context, or creates one. Explicit actions: `new`, `list`, `add`, `remove`, `archive`, `restore`, `delete`. Removing a repository only removes its membership.
 - **Archive context** or `zl context archive`: hide the directory from the workspace picker without deleting files or worktrees. Archived contexts remain in `zl context list`. Choose **Restore context** or run `zl context restore` to show the directory again.

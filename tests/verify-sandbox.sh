@@ -73,4 +73,4 @@ check 'Neovim TypeScript diagnostics, completion and live edits' bash tests/work
 check 'Neovim clipboard and editor/post-editor permission matrix on headless Wayland' bash tests/workspace-clipboard.sh
 check 'Forwarded pane isolation, HTTP live updates and corrupted npm cache' node --test tests/workspace-network.mjs
 check 'Broker, Restricted and Networked Pi matrix, TUI, notification isolation and recovery' node --test --test-skip-pattern='^broker pressure$' tests/pi-broker.mjs
-printf '\nManual checks still required: see Phase 2C in docs/sandbox-plan.md.\n'
+printf '\nFor final acceptance checks, see Phase 8 in docs/sandbox-plan.md.\n'

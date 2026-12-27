@@ -1,5 +1,5 @@
 fetch_origin() {
-    zipline_git -C "$1" fetch --prune origin >&2
+    zipline_git -C "$1" fetch --prune --no-recurse-submodules origin >&2
 }
 
 worktree_in_use() {
