@@ -3,14 +3,19 @@ fetch_origin() {
 }
 
 worktree_in_use() {
-    local dir="$1" pane scopes
+    local dir="$1" pane scopes name
     # Every member remains live even after its editor closes, and a session
     # rename does not revoke grants. An incomplete scope cannot prove safety.
     if scopes=$(tmux list-sessions -F '#{@zipline-sandbox}' 2>/dev/null); then
-        jq -es --arg path "$dir" 'all(.[]; (.worktrees | type == "array" and index($path) == null))' \
+        jq -es --arg path "$dir" '
+            def overlaps($root): $root == $path or ($root | startswith($path + "/")) or ($path | startswith($root + "/"));
+            all(.[]; (.worktrees | type == "array") and
+                (if .kind == "directory" then (.selected | type == "string") and (overlaps(.selected) | not)
+                 else (.worktrees | length > 0 and all(.[]; overlaps(.) | not)) end))' \
             <<<"$scopes" >/dev/null 2>&1 || return 0
     fi
-    tmux has-session -t="$(session_name_for_dir "$dir")" 2>/dev/null && return 0
+    name=$(session_name_for_dir "$dir") || return 0
+    session_id_for_name "$name" >/dev/null && return 0
     while IFS= read -r pane; do
         [[ "$pane" == "$dir" || "$pane" == "$dir/"* ]] && return 0
     done < <(tmux list-panes -a -F '#{pane_current_path}' 2>/dev/null)
@@ -51,6 +56,12 @@ fast_forward_worktree() {
         printf 'Warning: %s diverged from %s; keeping local commits.\n' "$dir" "$upstream" >&2
         return 0
     fi
+    # Status may be slow on a large checkout. A user could have opened a
+    # workspace while it was running.
+    if worktree_in_use "$dir"; then
+        printf 'Fetch only: %s became active during sync.\n' "$dir" >&2
+        return 0
+    fi
     zipline_git -C "$dir" merge --ff-only --no-autostash --no-overwrite-ignore "$upstream" >&2 \
         || printf 'Warning: could not fast-forward %s to %s; keeping local commits.\n' "$dir" "$upstream" >&2
 }
@@ -73,10 +84,11 @@ sync_worktree() {
 }
 
 sync_context() {
-    local dir pid branch result=0
+    local dir pid branch data paths result=0
     local -a jobs=()
-    is_context_dir "$1" || die "invalid context: $1"
-    branch=$(jq -er '.branch' "$1/.zipline.json") || die 'missing context branch'
+    data=$(context_snapshot "$WORKSPACES" "$1") || die "invalid context membership: $1"
+    branch=$(jq -er '.branch' <<<"$data") || die 'missing context branch'
+    paths=$(jq -r '.repos[].worktree_dir' <<<"$data") || die 'invalid context worktrees'
     while IFS= read -r dir; do
         if [[ ! -d "$dir" ]]; then
             printf 'Skipping missing context worktree: %s\n' "$dir" >&2
@@ -85,7 +97,7 @@ sync_context() {
         fi
         sync_worktree "$dir" "$branch" &
         jobs+=("$!")
-    done < <(jq -r '[.repos[].worktree_dir] | unique[]' "$1/.zipline.json")
+    done <<<"$paths"
     for pid in "${jobs[@]}"; do
         wait "$pid" || result=1
     done

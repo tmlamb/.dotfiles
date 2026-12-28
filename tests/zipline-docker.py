@@ -46,7 +46,24 @@ def diagnostics():
         refused('none', 'subordinate GIDs')
         with patch('os.open', side_effect=OSError):
             refused('host', 'working TUN')
-    print('Docker preflight diagnostics passed.')
+    from policy import check_limits
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        limits = {'cpu.max': '400000 100000', 'memory.max': str(8 << 30), 'pids.max': '512'}
+        for filename, value in limits.items():
+            (root / filename).write_text(value)
+        check_limits(root, 4, 8 << 30, 512)
+        for filename, value in limits.items():
+            for bad in ('max', str(int(value.split()[0]) + 1)):
+                (root / filename).write_text(bad + (' 100000' if filename == 'cpu.max' else ''))
+                try:
+                    check_limits(root, 4, 8 << 30, 512)
+                except ValueError as error:
+                    assert filename in str(error)
+                else:
+                    raise AssertionError('accepted missing or excessive ' + filename)
+            (root / filename).write_text(value)
+    print('Docker preflight and cgroup diagnostics passed.')
 
 
 def fake_service():
@@ -225,7 +242,8 @@ def exercise(root, prefix, networked):
             return t('display-message', '-pt', pane, '#{E:status-right}')
         policy = 'Networked' if json.loads(scope)['network'] == 'host' else 'Restricted'
         wait(lambda: policy in badge())
-        assert ' · Docker' in badge(), t('capture-pane', '-pt', pane)
+        assert ' · Docker' not in badge(), badge()
+        assert ':docker' not in t('display-message', '-pt', pane, '#{@zipline-policy}')
         run(pane, marker, '[[ -S /run/agent/docker.sock && $DOCKER_HOST == unix:///run/agent/docker.sock ]]'
             ' && stat -Lc %d:%i /run/agent/docker.sock >' + marker + '.socket')
         sock = next(lease().glob('*-*/engine.sock')).stat()
@@ -394,11 +412,17 @@ def exercise(root, prefix, networked):
         if prefix:
             wait(revoked)
             print('Docker port opt-in, HTTP, collision, revocation, reuse and crash cleanup passed.')
-        replacement = placeholder()
-        launch(replacement)
-        ready(replacement, 'recovered')
-        fresh = lease()
-        assert fresh != original
+        # Simulate stale runtime state after the service has disappeared.
+        # Do not delete or reuse that directory during recovery.
+        original.mkdir(mode=0o700)
+        try:
+            replacement = placeholder()
+            launch(replacement)
+            ready(replacement, 'recovered')
+            fresh = lease()
+            assert fresh != original and original.is_dir()
+        finally:
+            original.rmdir()
         t('kill-pane', '-t', second)
         t('kill-pane', '-t', replacement)
         assert fresh.exists()

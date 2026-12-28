@@ -79,6 +79,45 @@ for tree in "$a" "$b"; do
 done
 tmux new-session -ds bootstrap -c "$fixture" /usr/bin/sleep 90
 tmux source-file "$lib/../../../../tmux/.tmux.conf"
+# Drive the real binding through a client attached only to this private server.
+# Use an empty host Zsh profile and synthetic Git identity, never personal config.
+mkdir "$fixture/zdot"
+touch "$fixture/zdot/.zshrc"
+tmux set-environment -g ZDOTDIR "$fixture/zdot"
+reject_host_git() {
+    local session=$1 dir=$2 marker=$fixture/refused-$3
+    # Capture refusal from the real session environment without attaching a client.
+    # shellcheck disable=SC2016
+    tmux new-window -d -t "$session" -c "$dir" /usr/bin/bash -c \
+        '/usr/bin/bash -p "$1" --session-host-git || touch "$2"' test "$lib/sandbox-agent.sh" "$marker"
+    wait_for "$session:" "$marker"
+}
+host_git() {
+    local origin=$1 tree=$2 session=${1%:*} client target
+    tmux select-window -t "$origin"
+    client=$(tmux new-window -dP -F '#{pane_id}' -t bootstrap /usr/bin/env -u TMUX -u TMUX_PANE \
+        TERM=screen-256color /usr/bin/tmux -S "$fixture/server" attach-session -t "$session")
+    for _ in {1..100}; do
+        [[ $(tmux display-message -pt "$origin" '#{session_attached}') == 0 ]] || break
+        sleep .05
+    done
+    tmux send-keys -t "$client" C-b g
+    for _ in {1..100}; do
+        target=$(tmux display-message -pt "$session:" '#{pane_id}')
+        [[ $(tmux display-message -pt "$target" '#{pane_current_command}') != zsh ]] || break
+        sleep .05
+    done
+    [[ $(tmux display-message -pt "$target" '#{pane_current_command}') == zsh ]]
+    [[ $(tmux display-message -pt "$target" '#{pane_current_path}') == "$tree" ]]
+    [[ $(tmux display-message -pt "$target" '#{E:status-right}') == *'🔴 Host'* ]]
+    [[ $(tmux capture-pane -pt "$target") != *'HOST Git: unsandboxed shell'* ]]
+    tmux send-keys -t "$target" 'git add probe && git -c user.name=Test -c user.email=test@example.invalid commit -qm fixture && touch committed' Enter
+    wait_for "$target" "$tree/committed"
+    tmux send-keys -t "$target" exit Enter
+    tmux detach-client -s "$session"
+    tmux send-keys -t "$origin" 'git show HEAD:probe >/dev/null && ! git add canary 2>/dev/null && touch observed' Enter
+    wait_for "$origin" "$tree/observed"
+}
 # A plain directory grants neither its parent nor a symlink target. All three
 # panes use the pinned directory policy without requiring a Git checkout.
 plain=$fixture/.agents
@@ -108,6 +147,7 @@ for index in 1 2 3; do
     [[ $start == *--session-* && $start != *workspaces* && $start != *"$plain"* ]]
 done
 probe_shell _agents:3 "$plain" from-shell
+reject_host_git _agents "$plain" directory
 [[ $(tmux capture-pane -pt _agents:3 -S -) != *'sandbox: read-write directory'* ]]
 badge=$(tmux display-message -pt _agents:3 '#{E:status-right}')
 [[ $badge == *'🔒 Restricted'* && $badge != *' · RO'* && $badge != *' · No agent'* ]]
@@ -151,6 +191,7 @@ open_tmux_session "$a"
 tmux send-keys -t first-topic:2 'touch ~/agent-state' Enter
 wait_for first-topic:2 "${states[0]}/home/agent-state"
 probe_shell first-topic:3 "$a" from-shell
+host_git first-topic:3 "$a"
 [[ $(tmux display-message -pt first-topic:3 '#{pane_current_command}') == bwrap ]]
 probe_editor first-topic:1 "$a" from-editor
 [[ $(tmux display-message -pt first-topic:1 '#{E:status-right}') == *'🔒 Restricted'* ]]
@@ -186,6 +227,10 @@ for stale in "none:$pane_pid:broken" "none:0:${registration##*:}" "host:0:${regi
     tmux set-option -pt "$host_pane" @zipline-policy "$stale"
     [[ $(tmux display-message -pt "$host_pane" '#{E:status-right}') == *'🔴 Host'* ]]
 done
+# Reloading the status format must preserve the mode of older Docker panes.
+tmux set-option -pt "$host_pane" @zipline-policy "${registration}:docker"
+badge=$(tmux display-message -pt "$host_pane" '#{E:status-right}')
+[[ $badge == *'🌐 Networked'* && $badge != *' · Docker'* ]]
 tmux set-option -pt "$host_pane" @zipline-policy "${registration}:ro"
 badge=$(tmux display-message -pt "$host_pane" '#{E:status-right}')
 [[ $badge == *'🌐 Networked · RO'* && $badge != *'No agent'* ]]
@@ -248,6 +293,9 @@ done
 mkdir "$fixture/roots/picker-target"
 # With Restricted still selected, Enter on an existing Host session should
 # switch the actual client, not reject the existing session as a new launch.
+# A mktemp-style dot in the session name must not select a pane instead.
+dotted=zipline-lab.ABC12345-blue
+tmux new-session -ds "$dotted" -c "$fixture" /usr/bin/sleep 90
 mkfifo "$fixture/client-input"
 exec 7<>"$fixture/client-input"
 # The child shell reads TEST_SOCKET; do not interpolate a path into shell code.
@@ -264,10 +312,10 @@ for _ in {1..60}; do
     [[ $screen == *'workspace ['* ]] && break
     sleep .05
 done
-for target in first-topic bootstrap; do
+for target in first-topic "$dotted"; do
     tmux send-keys -t "$picker" C-u "$target"
     label='🔒 Restricted'
-    [[ $target != bootstrap ]] || label='🔴 Host'
+    [[ $target != "$dotted" ]] || label='🔴 Host'
     for _ in {1..60}; do
         screen=$(tmux capture-pane -pt "$picker")
         [[ $screen == *"]> $target"* && $screen == *"$label"* ]] && break
@@ -276,13 +324,27 @@ for target in first-topic bootstrap; do
     [[ $screen == *"]> $target"* && $screen == *"$label"* ]]
     [[ $screen != *'Tab: new session mode'* && $screen != *"$target $label"* ]]
 done
-tmux send-keys -t "$picker" Enter
+# Declining Ctrl-X must preserve both the session and picker selection.
+tmux set-option -t "=$dotted:" @zipline-docker test-lease
+tmux send-keys -t "$picker" C-x
 for _ in {1..60}; do
-    [[ $(tmux list-clients -F '#{session_name}') == bootstrap ]] && break
+    screen=$(tmux capture-pane -pt "$picker")
+    [[ $screen == *'Temporary Docker data'* ]] && break
     sleep .05
 done
-[[ $(tmux list-clients -F '#{session_name}') == bootstrap ]]
-tmux detach-client -s bootstrap
+[[ $screen == *'Temporary Docker data'* ]]
+tmux send-keys -t "$picker" n Enter
+for _ in {1..60}; do
+    [[ $(tmux capture-pane -pt "$picker") == *"]> $dotted"* ]] && break
+    sleep .05
+done
+tmux send-keys -t "$picker" Enter
+for _ in {1..60}; do
+    [[ $(tmux list-clients -F '#{session_name}') == "$dotted" ]] && break
+    sleep .05
+done
+[[ $(tmux list-clients -F '#{session_name}') == "$dotted" ]]
+tmux detach-client -s "=$dotted:"
 wait "$client"
 exec 7>&-
 # Ctrl-O selects read-only, agent-free access without changing the next launch.
@@ -448,6 +510,7 @@ touch "$ctx/AGENTS.md"
 # untouched but selecting the worktree must not silently reuse the old scope.
 if (open_tmux_session "$a"); then exit 1; fi
 open_tmux_session "$ctx"
+reject_host_git pair "$ctx" context-root
 probe_editor pair:2 "$a" context-first
 probe_editor pair:3 "$b" context-second
 if reason=$(session_editors_clean pair); then exit 1; fi
@@ -456,6 +519,7 @@ quit_editor pair:2 "$a" first-quit
 quit_editor pair:3 "$b" second-quit
 wait_for_name pair:2 first
 wait_for_name pair:3 second
+host_git pair:3 "$b"
 tmux send-keys -t pair:4 '[[ ! -w AGENTS.md && ! -e /var/cache/agent/npm-marker ]] && touch ../first/topic/both ../second/topic/both' Enter
 wait_for pair:4 "$a/both"
 [[ -f $b/both ]]
@@ -483,6 +547,7 @@ if (open_tmux_session "$b"); then exit 1; fi
 # Membership changes must block new panes rather than widen the original grant.
 jq '.repos |= .[0:1]' "$ctx/.zipline.json" >"$fixture/reduced"
 mv "$fixture/reduced" "$ctx/.zipline.json"
+reject_host_git "$pair_id" "$a" stale
 if "${lib}/../../scripts/sandbox" --workspace --broker --repo "$a" pi; then exit 1; fi
 if /usr/bin/bash -p "$lib/sandbox-agent.sh" --shell "$(tmux show-options -qv -t pair @zipline-sandbox)"; then exit 1; fi
 printf 'Workspace sandbox checks passed.\n'

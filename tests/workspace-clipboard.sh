@@ -22,6 +22,12 @@ for _ in {1..80}; do [[ ! -S $WAYLAND_DISPLAY ]] || break; sleep .05; done
 [[ -S $WAYLAND_DISPLAY ]]
 git init -q --bare "$fixture/repo/.bare"
 git -C "$fixture/repo/.bare" worktree add -q --orphan -b topic "$tree"
+git -C "$tree" remote add origin git@github.com:example/demo.git
+git -C "$tree" config http.extraHeader secret
+mkdir "$tree/sub"
+touch "$tree/sub/a b.txt"
+git -C "$tree" add sub
+git -C "$tree" -c user.name=test -c user.email=test@example.org -c commit.gpgsign=false commit -qm fixture
 python3 -ISB "$repo/tests/permission-matrix.py" "$tree"
 touch "$fixture/repo/matrix-private"
 export MATRIX_SECRET=canary NPM_TOKEN=canary
@@ -124,3 +130,39 @@ t send-keys -t editor -X start-of-line
 t send-keys -t editor v l l y
 [[ -n $(t show-buffer) ]]
 echo 'Clipboard limits, sibling isolation, editor relaunch and native tmux copy passed.'
+
+# Exercise real Fugitive/Rhubarb, intercepting :Browse before any desktop action.
+scope=$("${runner[@]}" --describe "$fixture" "$tree" '' host)
+t new-session -ds networked -c "$tree" -x 120 -y 36 "${runner[@]}" --editor "$scope" nvim
+for _ in {1..160}; do
+    [[ $(t capture-pane -pt networked) != *'🌐 Networked'* ]] || break
+    sleep .05
+done
+t send-keys -t networked ':lua if vim.fn.exists(":Browse") == 2 and vim.uv.fs_stat("/run/agent/github.sock") and vim.fn.system("git config --get http.extraHeader") == "" then vim.fn.writefile({"ok"}, "browse-ready") end' Enter
+for _ in {1..40}; do [[ ! -f $tree/browse-ready ]] || break; sleep .05; done
+[[ -f $tree/browse-ready ]]
+t send-keys -t networked ':command! -nargs=1 Browse call writefile([<q-args>], "urls", "a")' Enter \
+    ':edit sub/a\ b.txt' Enter ':GBrowse' Enter ':GBrowse sub/' Enter
+for _ in {1..80}; do grep -qs '/tree/' "$tree/urls" && break; sleep .05; done
+python3 -ISB - "$repo/bin/.local/lib/sandbox/clipboard.py" "$tree/urls" <<'PY'
+from pathlib import Path
+import runpy
+import sys
+from unittest.mock import patch
+
+browse = runpy.run_path(sys.argv[1])['open_github']
+urls = Path(sys.argv[2]).read_text().splitlines()
+base = 'https://github.com/example/demo/'
+assert urls == [base + 'blob/topic/sub/a%20b.txt', base + 'tree/topic/sub'], urls
+with patch('subprocess.run') as run:
+    for url in [*urls, urls[0] + '?plain=1#L1-L2']:
+        assert browse(url, ['example/demo'])
+        assert run.call_args.args[0] == ['/usr/bin/xdg-open', url]
+    run.reset_mock()
+    for url in ['file:///etc/passwd', 'https://github.com/other/demo/tree/topic',
+                base + 'settings', base + 'tree/topic/../../settings', base + 'tree/topic/%2e%2e',
+                base + 'tree/topic?redirect=bad', base + 'tree/topic\\..\\settings']:
+        assert not browse(url, ['example/demo'])
+    run.assert_not_called()
+PY
+echo 'Networked editor GitHub file and directory browsing passed.'

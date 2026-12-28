@@ -28,11 +28,35 @@ ZIPLINE_SANDBOX_NETWORK=none # recommended; models still work via the broker
 `workspace` isolates the editor, interactive shells and agent. Zipline itself, tmux and Git management remain trusted host programs. Only use trusted Zipline workspace metadata. The agent must be a single executable name available in the sandbox. Existing tmux sessions are **not** retrofitted; save work and recreate them to apply config or scope-selection changes. Use `respawn-pane` on a retained dead pane, or open a new window for another workspace shell. A failed launch never retries outside the sandbox. A matching tmux name is not enough to reuse a session: Zipline checks the mode, selected path, context membership and directory policy. Startup panes, splits, new shells and respawns read the same session scope and check it against the digest pinned at setup. Their tmux commands specify a role, not a second copy of the grants. A failed setup removes only the session it created. Close and recreate older sessions to adopt these checks.
 
 - **Ordinary directory:** only the selected tree is granted, not its parent or siblings. Top-level `.git` metadata stays read-only. Press **Enter** for the [directory defaults](#ordinary-directory-checks) or **Ctrl-O** to choose file and agent permissions.
-- **Worktree, zero or multiple matching contexts:** access only to that worktree. Open a context explicitly to grant a wider scope.
+- **Worktree, zero or multiple matching active contexts:** access only to that worktree. Open a context explicitly to grant a wider scope. Archived contexts do not count toward automatic selection.
 - **Exactly one match or explicit context:** start in the context directory with read-only `.zipline.json` and `AGENTS.md`, plus writable access to the listed worktrees. Recreate the Zipline session after membership changes. Removing a member cannot revoke an already running process's mounts.
-- **Git:** Zipline's `ROOT/.bare` + `ROOT/branch` layout with absolute gitfiles is required. Metadata is read-only. Use `git status`, `diff` and `log` inside; stage, commit and push from your host shell. Shared objects and refs expose repository history across branches, not sibling working files. Shared Git config, hooks and sibling indexes aren't mounted. Submodules and nonstandard layouts may not work.
+- **Git:** Zipline's normal `ROOT/.bare` + `ROOT/branch` linked worktrees have read-only Git metadata. Use `git status`, `diff` and `log` inside; press **prefix g** for a [Host Git window](#host-git-window) to stage, commit and push. Shared objects and refs expose repository history across branches, not sibling working files. Shared Git config, hooks and sibling indexes aren't mounted. Submodules and nonstandard layouts may not work.
 - **Login:** use `/login` in **host Pi** only. Sandboxed Pi connects to the broker automatically. Opening the same context from a member shares session state; changing the member set selects different state. Direct `sandbox` invocations print the state directory; its `repository` marker lists the granted paths. Interactive Zipline launches omit the routine checkout and state banner, not errors or forwarding notices. Directory launches also omit the path banner when tmux displays the effective policy. The active pane shows `RO` for read-only access and `No agent` when Pi is disabled, for example `🔒 Restricted · RO · No agent`. Reload tmux with `prefix r` and reopen directory panes after upgrading. Direct commands retain their diagnostics. Returning to a previous set of paths reuses its state.
 - **Pi status:** install `stow --no-folding pi` and enable `focus-events on` in tmux. Relaunch the Zipline agent pane after updating; `/reload` alone can't add a mount. **○** means Pi is working. An unseen response or interactive prompt takes precedence (**●**). Focusing the Pi pane clears only the filled dot. Zipline gives each sandboxed Pi pane a private FIFO at `/run/agent/zipline-unread`. A host listener accepts only working (`2`), unread (`1`), and idle (`0`) bytes for that pane. Any process in the sandbox can change its own indicator, but the channel accepts no commands or targets. The tmux socket stays on the host.
+
+### Host Git window
+
+Reload tmux with **prefix r** after updating. In a Restricted or Networked Zipline worktree, press **prefix g** to open a new `HOST Git` window. In a multi-repository context, use the pane for the repository you want, not the context root. The shortcut checks the pinned session scope and worktree registration, then starts interactive host Zsh at the worktree root. It does not run any Git commands. Use your normal Git configuration and authentication, for example:
+
+```bash
+git status
+git add -p
+git diff --cached
+git commit
+git push
+exit
+```
+
+**The red Host indicator means unsandboxed, not Git-only.** This window has normal host filesystem, network and credential access even when opened from Restricted. Review changes and trust the host's Git configuration, hooks and shell profile. Do not run untrusted scripts or installs there. Close it with `exit`; switching windows or detaching leaves it running. Other panes and normal new windows and splits keep their sandbox policy. They see the same files and index, with read-only Git metadata. GitHub protections and PR reviews are separate: verify them on each repository, including CI permissions for branch pushes.
+
+### Context management
+
+Zipline uses tmux session IDs for picker actions. A renamed session retains its identity; a replacement with the same name does not inherit the selection. **Ctrl-X** warns before closing a workspace, a multi-pane session or a visible non-shell process. It can warn about Neovim and Docker, but cannot inspect every editor, background job or unsaved change. Confirming discards the session, including private engine state. Save work first. Context deletion has separate, stricter checks.
+
+Contexts require a nonempty, distinct set of repository roots directly under the configured workspace root. Each member must be a physical child of its declared root, with a matching Git registration in `.bare`. Zipline validates the entire snapshot before starting context sync or management. A default branch such as `releases/main` keeps its Git name and is cloned into `releases-main`. Existing nested layouts aren't migrated automatically.
+
+- If validation fails, check the declared paths and `sandbox --check-worktree /absolute/path/to/member` on the host. Restore missing worktrees or the last known-good manifest before retrying. Do not delete the checkout to repair metadata.
+- Membership edits reject stale selections and custom `AGENTS.md` files. Keep custom instructions separately. The manifest is published last. An interrupted edit may leave prepared worktrees, temporary files or out-of-date generated instructions; inspect `.zipline.json` as the membership authority. A failed save never rolls back live worktree edits. Archive/restore only changes visibility and automatic selection, not existing mounts.
 
 ### Ordinary directory checks
 
@@ -91,6 +115,12 @@ Use `stow --no-folding bin tmux pi-broker` and reload the tmux configuration (`p
 
 This is not process isolation. Trust the Git installation, host environment, repository metadata, includes, remotes and SSH configuration. Other programs (including SSH proxy commands) can access host resources independently of Git's transport policy. Preflight is not atomic with writes: avoid concurrent configuration, ref or checkout changes during management. Do not use Zipline to manage untrusted repositories.
 
+### GitHub browsing
+
+In a **Networked** Zipline worktree's original editor pane, use `:GBrowse` for the current file or `:GBrowse path/to/directory/` for a directory. Use `:GBrowse!` to copy the URL instead. Start a fresh session after changing the remote. Standard GitHub SSH and HTTPS `origin` URLs are supported. The editor sees a generated read-only HTTPS origin, not the host's Git config or credentials.
+
+Any process in that pane, including the shell after `:q`, can ask the host browser to open GitHub file and directory links for the session's repositories. The host checks each URL. Restricted sessions, ordinary shells and agent panes get no browser bridge.
+
 ### Personal configuration and clipboard
 
 - Neovim loads `init.lua`, `lua`, `plugin`, `after`, `snippets`, `lsp` and the lockfile when present, with installed Lazy plugins, parsers and Mason tools. Update those on the host, not in the sandbox. Project Lazy specs, automatic plugin downloads, Tree-sitter installs, modelines and `exrc` are disabled. Credentials, host tmux bindings, remote services and tools outside the mounted paths aren't automatically available.
@@ -121,7 +151,7 @@ A system Docker CLI and Compose plugin can run client-only commands such as `doc
 1. After deploying the matching dotfiles, preview `ansible-playbook local.yml --tags sandbox_docker --check` in `~/ansible`. To install the optional packages use `ansible-playbook local.yml --tags sandbox_docker -K`. This tag does not enable a service or grant access to workstation Docker. It expects existing subordinate UID and GID allocations of at least 65,536 each. Networked engines also require working TUN. Reload tmux with **prefix r**.
 2. Open a fresh workspace. The shell inherits the workspace network choice. Restricted engines are offline, so use local build inputs or `docker load`; a new engine has no image cache. Networked applies the same filtered internet policy to pulls, builds and containers. There is no automatic forwarding of Compose ports to the workstation.
 3. Treat the **live checkout as writable by the engine**. Docker uses the workspace's project mounts at their original paths, including read-only Git metadata. No input list or refresh step is needed. Compose bind mounts see live files; use `:ro` for a particular container's read-only inputs. Writes go straight to disk and may have mapped subordinate ownership. Keep secrets and host sockets out of the worktree: hidden files, hard links and Unix sockets placed there are shared too. `.dockerignore` filters build context, not bind mounts.
-4. Run `docker info` or an ordinary Compose command. `· Docker` denotes socket access, not a running daemon. Only a lightweight supervisor and waiting tmux client start with the first shell. The first socket connection starts the engine, even if made by a background tool. Shells share one engine per session; any process in those shells can administer it. Other panes can still influence commands by editing shared files.
+4. Run `docker info` or an ordinary Compose command. To check socket access without starting Docker, run `test -S /run/agent/docker.sock && echo available`. Only a lightweight supervisor and waiting tmux client start with the first shell. The first socket connection starts the engine, even if made by a background tool. Shells share one engine per session; any process in those shells can administer it. Other panes can still influence commands by editing shared files.
 
 **Open a Docker service in your browser:** after starting Compose, press **prefix F** in that Zipline session, enter the published TCP port (for example `3000`), then visit `http://127.0.0.1:3000`. For `3000:8080`, enter `3000`, not `8080`. Reload tmux with **prefix r** first. Engines started before forwarding support need a fresh session; save any needed data before closing them.
 
@@ -129,6 +159,8 @@ A system Docker CLI and Compose plugin can run client-only commands such as `doc
 - Switch windows to keep working. **Ctrl-C** in the forwarding window revokes access and disconnects clients without stopping Docker. Detaching keeps the grant; the window counts toward session lifetime. Losing the session, engine or bridge closes the forward. No automatic reconnection.
 
 **Changing workspace access:** save any Docker data you need, close the session and open a new one in the desired mode. On newly created sessions, changing the saved Zipline scope or removing the workspace marker with tmux `set-option` stops the engine, including active clients and forwards. Restoring the old value does not restore the lease. This is a lifecycle safeguard, not protection against a host user who can disable hooks. A session-local `after-set-option` hook shadows the global safeguard and prevents Docker startup.
+
+**Startup and recovery:** the service verifies CPU, memory and task ceilings before offering the socket. A new shell can replace a confirmed inactive or failed lease, without deleting the previous runtime directory. An active engine with an unusable endpoint is not replaced. Automatic attachment can continue without Docker if the lease disappears during validation. Open another shell to retry; an explicit `--docker-session` request still fails on an invalid grant. No fallback to workstation Docker.
 
 **Disposable data:** the temporary Docker store uses RAM and potentially swap as needed, up to a quarter of physical RAM rounded up to GiB (maximum 16 GiB). It is not preallocated. After activation the engine stays running across detach and shell closure. Closing the workspace, losing the tmux server or losing a required helper destroys images, containers and volumes. Save any needed data first. Checkout edits survive. Recreate workspaces using the old 512 MiB profile. After a crash open a new shell; existing panes do not reconnect automatically. See [Phase 5B](sandbox-plan.md#phase-5b---isolated-docker-and-compose) for coverage and remaining limits.
 
@@ -249,8 +281,8 @@ If namespaces are denied, check the host's Bubblewrap/user namespace policy; don
 | Restricted Pi tool | Live checkout | Pi home, cache and agent data | No | Fake broker; unread FIFO only when enabled |
 | Networked Pi tool | Same checkout | Same Pi state | Yes | Private fake broker |
 | Restricted workspace Zsh | Live checkout, read-only Git | Workspace home and cache | No | None |
-| Startup Neovim and relaunch | Live checkout, read-only Git | Workspace home and cache | No | Write-only clipboard bridge |
-| Zsh after `:q` in that pane | Live checkout, read-only Git | Workspace home and cache | No | Same clipboard bridge |
+| Startup Neovim and relaunch | Live checkout, read-only Git | Workspace home and cache | No | Write-only clipboard bridge; GitHub browsing in Networked worktrees |
+| Zsh after `:q` in that pane | Live checkout, read-only Git | Workspace home and cache | No | Same editor bridges |
 | Networked workspace Zsh | Live checkout, read-only Git | Same workspace home and cache | Yes | None |
 | Two-repository context | Both worktrees writable, Git and two context files read-only | Context home and cache | No | None |
 | Forwarded pane / concurrent sibling | Live checkout, read-only Git | Shared workspace home and cache | No | Forward socket in first pane only |

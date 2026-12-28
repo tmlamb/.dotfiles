@@ -1,5 +1,7 @@
 # Launched directly by tmux via Bash, not sourced into the user's shell.
 set -euo pipefail
+host_path=$PATH
+host_locale=${LC_ALL-}
 export PATH=/usr/bin LC_ALL=C
 lib=$(dirname "$(realpath "${BASH_SOURCE[0]}")")
 source "$lib/core.sh"
@@ -24,7 +26,7 @@ main() {
     local mode=$1 scope fields network agent kind policy=null
     shift
     case $mode in
-        --session-shell|--session-editor|--session-editor-shell|--session-agent|--pi-window)
+        --session-shell|--session-editor|--session-editor-shell|--session-agent|--session-host-git|--pi-window)
             [[ -n ${ZIPLINE_SCOPE_ID:-} ]] || die 'missing pinned sandbox policy'
             scope=$(session_scope)
             if [[ $mode != --pi-window ]]; then
@@ -98,6 +100,23 @@ main() {
     [[ $current == "$scope" ]] || die 'sandbox scope changed; recreate the Zipline session'
     unset ZIPLINE_EDITOR_SHELL
     case $mode in
+        --host-git)
+            # Only the explicit tmux shortcut reaches this role. Resolve a pane
+            # subdirectory to its pinned worktree, never to a nested repository.
+            [[ -n ${ZIPLINE_SCOPE_ID:-} ]] || die 'missing pinned sandbox policy'
+            local here tree root=''
+            here=$(pwd -P)
+            for tree in "${trees[@]}"; do
+                if [[ $here/ == "$tree/"* ]]; then root=$tree; break; fi
+            done
+            if [[ -z $root ]]; then
+                tmux display-message -t "$TMUX_PANE" 'Zipline: open Host Git from a repository pane'
+                exit 1
+            fi
+            "$lib/../../scripts/sandbox" --check-worktree "$root" || die 'invalid worktree'
+            cd -- "$root"
+            export PATH=$host_path LC_ALL=$host_locale
+            exec /usr/bin/zsh -i ;;
         --agent) agent=$1; shift ;;
         --shell|--editor-shell|--editor)
             args+=(--workspace --keep-cwd)
@@ -108,7 +127,7 @@ main() {
                 if [[ $mode == --shell && $kind == repository && -z $context && -n ${TMUX:-} && -n ${TMUX_PANE:-} && -x /usr/bin/rootlesskit ]] &&
                     lease=$(/usr/bin/python3 -ISB "$lib/docker_shell.py" --lease "$scope"); then
                     [[ $lease =~ ^[0-9a-f]{32}$ ]] || die 'invalid Docker lease'
-                    args+=(--docker-session "$lease")
+                    args+=(--optional-docker-session "$lease")
                 fi
                 agent=zsh
                 if [[ $mode == --editor-shell ]]; then export ZIPLINE_EDITOR_SHELL=1; fi
@@ -163,28 +182,12 @@ grant_worktree() {
     args+=(--worktree "$tree")
 }
 
-context_entries() {
-    local manifest=$context/.zipline.json
-    [[ ! -L $manifest && -O $manifest ]] || die 'unsafe sandbox manifest'
-    is_context_dir "$context" || die 'invalid sandbox context'
-
-    # One tab-separated pair per line. Reject control characters rather than
-    # letting a path introduce a new field or a second grant.
-    jq -ers '
-        def safe_path: all(explode[]; . >= 32 and . != 127);
-        if length != 1 then error("expected one manifest") else .[0].repos end
-        | if length == 0 then error("empty context") else .[] end
-        | [.repo_root, .worktree_dir]
-        | if all(.[]; safe_path) then join("\t") else error("invalid path") end
-    ' "$manifest"
-}
-
 grant_context() {
     local entries root tree matched=false
     require_direct_child "$context" "$workspaces"
     # Finish parsing before granting anything. A failed jq pipeline must not
     # silently start a session with only the first few repositories.
-    entries=$(context_entries) || die 'cannot determine sandbox grants'
+    entries=$(context_entries "$workspaces" "$context") || die 'cannot determine sandbox grants'
     args+=(--context "$context")
     while IFS=$'\t' read -r root tree; do
         grant_worktree "$root" "$tree"

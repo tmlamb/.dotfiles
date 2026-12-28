@@ -51,7 +51,7 @@ prompt_required() {
 
 is_plain_dir_name() {
     local name="$1"
-    [[ -n "$name" && "$name" != "." && "$name" != ".." && "$name" != */* ]]
+    [[ -n "$name" && "$name" != "." && "$name" != ".." && "$name" != */* && $name != *[[:cntrl:]]* ]]
 }
 
 prompt_unique_child_dir() {

@@ -24,6 +24,17 @@ else
   vim.opt.expandtab = true
   vim.opt.undofile = true
 end
+-- Fugitive delegates :GBrowse (but not :GBrowse!) to :Browse.
+if vim.fn.filereadable('/opt/workspace/github.py') == 1 then
+  vim.api.nvim_create_user_command('Browse', function(opts)
+    vim.system({ '/usr/bin/python3', '-ISB', '/opt/workspace/github.py' }, { stdin = opts.args },
+      vim.schedule_wrap(function(result)
+        if result.code ~= 0 then
+          vim.notify('Could not open GitHub link: ' .. opts.args, vim.log.levels.ERROR)
+        end
+      end))
+  end, { nargs = 1 })
+end
 vim.opt.exrc = false
 vim.opt.modeline = false
 if vim.env.ZIPLINE_TMUX_STATUS == '1' then return end

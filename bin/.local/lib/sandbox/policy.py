@@ -7,15 +7,19 @@ import subprocess
 import sys
 
 
-def check_scope():
+def check_scope(cpus=4, memory_bytes=8 << 30, tasks=512):
     # A user manager may accept a property even without controller delegation.
     group = next(line[3:] for line in Path('/proc/self/cgroup').read_text().splitlines()
                  if line.startswith('0::'))
     root = Path('/sys/fs/cgroup') / group.lstrip('/')
+    check_limits(root, cpus, memory_bytes, tasks)
+
+
+def check_limits(root, cpus, memory_bytes, tasks):
     quota, period = (root / 'cpu.max').read_text().split()
-    limits = {'cpu.max': (quota, 4 * int(period)),
-              'memory.max': ((root / 'memory.max').read_text().strip(), 8 * 1024**3),
-              'pids.max': ((root / 'pids.max').read_text().strip(), 512)}
+    limits = {'cpu.max': (quota, cpus * int(period)),
+              'memory.max': ((root / 'memory.max').read_text().strip(), memory_bytes),
+              'pids.max': ((root / 'pids.max').read_text().strip(), tasks)}
     for name, (value, maximum) in limits.items():
         if not value.isdecimal() or not 0 < int(value) <= maximum:
             raise ValueError(f'incomplete sandbox resource limits: {name}')

@@ -58,7 +58,18 @@ main() {
         command=(/usr/bin/script -qe -c 'exec /usr/bin/bash' /dev/null)
         relay_resize
     fi
-    if [[ -n $docker_session ]]; then grant_docker_session; fi
+    if [[ -n $docker_session ]]; then
+        local endpoint=/run/user/$EUID/sandbox-docker.$docker_session/$network-${project##*/}
+        if (validate_docker_session "$endpoint"); then
+            bwrap+=(--ro-bind "$endpoint/engine.sock" /run/agent/docker.sock
+                --setenv DOCKER_HOST unix:///run/agent/docker.sock)
+        elif [[ $optional_docker == true ]]; then
+            printf 'sandbox: Docker unavailable; continuing without it\n' >&2
+            docker_session=''
+        else
+            return 1
+        fi
+    fi
     if [[ $forward != 0 ]]; then
         bwrap+=(--ro-bind "$helpers/forward.py" /opt/workspace/forward.py)
         command=(/usr/bin/python3 -IS /opt/workspace/forward.py "$forward" "${command[@]}")
@@ -71,7 +82,7 @@ main() {
 
     local indicator=false
     if [[ -t 0 && -t 1 && -n ${TMUX_PANE:-} ]] &&
-        /usr/bin/python3 -ISB "$helpers/../zipline/status.py" "$network" "$directory_access" "$directory_agent" "${docker_session:+docker}"; then
+        /usr/bin/python3 -ISB "$helpers/../zipline/status.py" "$network" "$directory_access" "$directory_agent"; then
         indicator=true
         # Pass only the display hint, never the tmux socket or pane ID.
         bwrap+=(--setenv ZIPLINE_TMUX_STATUS 1)
@@ -122,6 +133,7 @@ parse_arguments() {
     workspace=false
     forward=0
     docker_session=
+    optional_docker=false
     context=
     grant_type=checkout
     directory_access=auto
@@ -138,7 +150,8 @@ parse_arguments() {
             --help) usage; exit 0 ;;
             --broker) broker=true; shift ;;
             --workspace) workspace=true; shift ;;
-            --docker-session)
+            --docker-session|--optional-docker-session)
+                if [[ $1 == --optional-docker-session ]]; then optional_docker=true; fi
                 [[ -z $docker_session && ${2:-} =~ ^[0-9a-f]{32}$ ]] || die 'expected one Docker session ID'
                 docker_session=$2
                 shift 2 ;;
@@ -504,10 +517,8 @@ reject_nested_mounts() {
 
 # A host supervisor owns the endpoint. Never accept a socket path or search
 # workspace state: that state is writable and shared across network policies.
-grant_docker_session() {
-    local runtime=/run/user/$EUID dir endpoint
-    dir=$runtime/sandbox-docker.$docker_session
-    endpoint=$dir/$network-${project##*/}
+validate_docker_session() {
+    local runtime=/run/user/$EUID dir=${1%/*} endpoint=$1
     local path
     for path in "$runtime" "$dir" "$endpoint"; do
         [[ -d $path && -O $path && ! -L $path && $(stat -c %a -- "$path") == 700 ]] ||
@@ -527,8 +538,6 @@ with socket.socket(socket.AF_UNIX) as sock:
     sys.exit(sock.connect_ex("engine.sock") != 0)
 ') || die 'Docker session is no longer listening'
     fi
-    bwrap+=(--ro-bind "$endpoint/engine.sock" /run/agent/docker.sock
-        --setenv DOCKER_HOST unix:///run/agent/docker.sock)
 }
 
 # Persistent state ------------------------------------------------------------
@@ -728,9 +737,10 @@ setup_workspace() {
         --ro-bind "$helpers/workspace.lua" /opt/workspace/nvim/init.lua
         --setenv XDG_CONFIG_HOME /opt/workspace)
     if [[ -t 0 && -t 1 ]]; then
-        if [[ ${directory_class:-} != credentials && -n ${WAYLAND_DISPLAY:-} && -x /usr/bin/wl-copy ]] &&
+        if [[ ${directory_class:-} != credentials ]] &&
             [[ ${command[0]} == nvim || ( ${command[0]} == zsh && ${ZIPLINE_EDITOR_SHELL:-} == 1 ) ]]; then
-            connect_workspace_clipboard
+            if [[ -n ${WAYLAND_DISPLAY:-} && -x /usr/bin/wl-copy ]]; then connect_editor_sink yank; fi
+            if [[ $network == host && $grant_type == checkout ]]; then setup_github_browse; fi
         fi
         case ${command[0]} in
             zsh|bash)
@@ -745,20 +755,40 @@ setup_workspace() {
     fi
 }
 
-# Only the interactive editor pane gets a write-only text sink. Never mount
-# the Wayland socket or enable arbitrary OSC 52 requests in the tmux server.
-connect_workspace_clipboard() {
-    local dir socket
-    dir=$(mktemp -d "/run/user/$EUID/zipline-yank.XXXXXXXX")
-    socket=$dir/yank.sock
-    /usr/bin/python3 -ISB "$helpers/clipboard.py" "$socket" "$$" </dev/null >/dev/null 2>&1 &
+# Fugitive needs an origin, not the host's config, credentials or URL rewrites.
+setup_github_browse() {
+    local tree bare url repo fd
+    local -a repos=()
+    for tree in "${checkouts[@]}"; do
+        [[ -f $tree/.git ]] || continue
+        bare=${tree%/*}/.bare
+        [[ -f $bare/config && ! -L $bare/config ]] || continue
+        url=$(env -i PATH=/usr/bin git -C / config --file "$bare/config" --no-includes --get remote.origin.url 2>/dev/null) || continue
+        [[ $url =~ ^(git@github\.com:|ssh://git@github\.com/|https://github\.com/)([a-zA-Z0-9-]+/[a-zA-Z0-9_.-]+)/?$ ]] || continue
+        repo=${BASH_REMATCH[2]%.git}
+        case ${repo#*/} in ''|.|..) continue ;; esac
+        repos+=("$repo")
+        exec {fd}<<<$'[remote "origin"]\n\turl = https://github.com/'"$repo.git"
+        bwrap+=(--ro-bind-data "$fd" "$bare/config")
+    done
+    if (( ${#repos[@]} )); then connect_editor_sink github "${repos[@]}"; fi
+}
+
+# Separate, write-only endpoints. Only the host selects the action and repos.
+connect_editor_sink() {
+    local name=$1 dir socket client=clipboard
+    if [[ $name == github ]]; then client=github; fi
+    shift
+    dir=$(mktemp -d "/run/user/$EUID/zipline-$name.XXXXXXXX")
+    socket=$dir/$name.sock
+    /usr/bin/python3 -ISB "$helpers/clipboard.py" "$socket" "$$" "$@" </dev/null >/dev/null 2>&1 &
     for _ in {1..100}; do
         [[ ! -S $socket ]] || break
         sleep .01
     done
-    [[ -S $socket ]] || die 'cannot start workspace clipboard listener'
-    bwrap+=(--ro-bind "$socket" /run/agent/yank.sock
-        --ro-bind "$helpers/clipboard.py" /opt/workspace/clipboard.py)
+    [[ -S $socket ]] || die "cannot start workspace $name listener"
+    bwrap+=(--ro-bind "$socket" "/run/agent/$name.sock"
+        --ro-bind "$helpers/clipboard.py" "/opt/workspace/$client.py")
 }
 
 setup_internet() {

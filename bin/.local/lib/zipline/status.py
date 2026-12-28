@@ -24,15 +24,13 @@ def main():
         # A host application checking whether it needs its own fallback.
         return True
 
-    network, access, agent, docker = sys.argv[1:]
+    network, access, agent = sys.argv[1:]
     if network not in ('none', 'host') or not os.path.samefile(tty, 0):
         return False
     # Only fixed labels derived from the launcher's effective grant. A server
     # with the previous status format still needs the directory banner.
     suffix = (':ro' if access == 'read-only' else '') + (':no-agent' if agent == 'off' else '')
-    if docker:
-        suffix += ':docker'
-    legacy = (access != 'auto' and ':no-agent' not in right) or (docker and ':docker' not in right)
+    legacy = access != 'auto' and ':no-agent' not in right
     # The launcher execs systemd-run and bwrap in place. Track its lifetime,
     # never a project-supplied PID. A respawn can reuse the pane, not this token.
     parent = os.pidfd_open(os.getppid())

@@ -1,9 +1,47 @@
+# Discovery is cheap. Validate the entire snapshot and Git registrations
+# before acting on any path, without running project Git on the host.
+context_json() {
+    jq -cse '
+        def text: type == "string" and length > 0 and all(explode[]; . >= 32 and . != 127);
+        select(length == 1) | .[0] | select(
+            .version == 1 and .type == "context" and (.name | text) and (.branch | text) and
+            (.repos | type == "array" and length > 0) and
+            (.repos | length == (unique_by(.repo_root) | length)) and
+            all(.repos[]; (.repo_root | text and startswith("/")) and (.worktree_dir | text and startswith("/"))))'
+}
+
 is_context_dir() {
-    [[ -f "$1/.zipline.json" ]] && jq -e '
-        .version == 1 and .type == "context" and (.name | type == "string") and
-        (.branch | type == "string" and length > 0) and (.repos | type == "array") and
-        all(.repos[]; (.repo_root | startswith("/")) and (.worktree_dir | startswith("/")))
-    ' "$1/.zipline.json" >/dev/null 2>&1
+    [[ -d $1 && ! -L $1 && -f $1/.zipline.json && ! -L $1/.zipline.json ]] &&
+        context_json <"$1/.zipline.json" >/dev/null 2>&1
+}
+
+context_rows() {
+    jq -r '.repos[] | [.repo_root, .worktree_dir] | join("\t")'
+}
+
+context_snapshot() {
+    local base=$1 dir=$2 manifest=$2/.zipline.json data root tree rows
+    [[ ${dir%/*} == "$base" && -d $dir && -O $dir && ! -L $dir && $dir != *[[:cntrl:]]* &&
+        $(realpath -e -- "$dir") == "$dir" ]] || return 1
+    if (( $# == 3 )); then
+        data=$(context_json <<<"$3") || return 1
+    else
+        [[ -f $manifest && -O $manifest && ! -L $manifest ]] || return 1
+        data=$(context_json <"$manifest") || return 1
+    fi
+    rows=$(context_rows <<<"$data") || return 1
+    while IFS=$'\t' read -r root tree; do
+        [[ ${root%/*} == "$base" && $root != "$dir" && ${tree%/*} == "$root" &&
+            -O $root && $(realpath -e -- "$tree") == "$tree" ]] || return 1
+        "$lib/../../scripts/sandbox" --check-worktree "$tree" || return 1
+    done <<<"$rows"
+    printf '%s\n' "$data"
+}
+
+context_entries() {
+    local data
+    data=$(context_snapshot "$1" "$2") || return 1
+    context_rows <<<"$data"
 }
 
 find_context_root() {
@@ -38,8 +76,11 @@ contexts_for_worktree() {
 }
 
 matching_context_for_worktree() {
-    local -a matches
-    mapfile -t matches < <(contexts_for_worktree "$1")
+    local dir
+    local -a matches=()
+    while IFS= read -r dir; do
+        is_archived_context "$dir" || matches+=("$dir")
+    done < <(contexts_for_worktree "$1")
     # Never pick an arbitrary agent scope when a worktree belongs to several contexts.
     if (( ${#matches[@]} == 1 )); then printf '%s\n' "${matches[0]}"; fi
 }
@@ -56,7 +97,7 @@ is_archived_context() {
 }
 
 context_command() {
-    local action="$1" dir visibility=archive metadata
+    local action="$1" dir visibility=archive
     local -a matches=()
     case "$action" in
         new) create_context_flow; return ;;
@@ -84,10 +125,7 @@ context_command() {
         add) add_repo_flow "$dir" ;;
         remove) remove_repo_flow "$dir" ;;
         sync) sync_context "$dir" ;;
-        restore)
-            metadata=$(jq 'del(.archived)' "$dir/.zipline.json") || die "cannot restore context: $dir"
-            write_context_metadata "$dir" "$metadata"
-            ;;
+        restore) set_context_archived "$dir" false ;;
         archive|delete) finish_context_flow "$dir" "$action" ;;
     esac
 }
@@ -136,8 +174,7 @@ confirm_session_clean() {
 
 finish_context_flow() {
     local dir="$1" action="$2" session answer branch metadata
-    [[ ! -L "$dir" && ! -L "$dir/.zipline.json" && "${dir%/*}" -ef "$WORKSPACES" ]] || die "invalid context: $dir"
-    is_context_dir "$dir" || die "invalid context: $dir"
+    metadata=$(context_snapshot "$WORKSPACES" "$dir") || die "invalid context: $dir"
     session=$(context_session_id "$dir") || session=''
     if [[ -n "$session" ]]; then
         printf 'Warning: this will close tmux session %s and all its windows.\n' "$session" >&2
@@ -147,7 +184,7 @@ finish_context_flow() {
             printf 'Zipline: close the sandboxed context session before deleting its worktrees.\n' >&2
             return 1
         fi
-        branch=$(jq -er '.branch' "$dir/.zipline.json") || die 'missing context branch'
+        branch=$(jq -er '.branch' <<<"$metadata") || die 'missing context branch'
         printf 'Delete context %s and its clean, pushed worktrees on %s? [y/N] ' "$dir" "$branch" >&2
     elif [[ -n "$session" ]]; then
         printf 'Archive context %s? [y/N] ' "$dir" >&2
@@ -161,10 +198,9 @@ finish_context_flow() {
         # Protect unsaved edits before touching any worktree, then check again
         # after potentially slow fetches and warning prompts.
         [[ -z "$session" ]] || confirm_session_clean "$session" 'Deletion cancelled.' || return 1
-        delete_context_files "$dir" || return 1
+        delete_context_files "$dir" "$metadata" || return 1
     else
-        metadata=$(jq '.archived = true' "$dir/.zipline.json") || die "cannot archive context: $dir"
-        write_context_metadata "$dir" "$metadata"
+        set_context_archived "$dir" true "$metadata" || return 1
     fi
     if [[ -n "$session" ]]; then
         confirm_session_clean "$session" 'Context updated.' || return 0
@@ -173,7 +209,9 @@ finish_context_flow() {
 }
 
 delete_context_files() (
-    local dir="$1" root path reason agents="$1/AGENTS.md" warned=false
+    local dir="$1" root path reason agents="$1/AGENTS.md" warned=false rows
+    lock_context "$dir" "$2"
+    rows=$(context_rows <<<"$2") || return 1
 
     # The picker may have been opened from a directory we are about to remove.
     cd -- "$WORKSPACES" || die 'cannot enter workspaces directory'
@@ -185,7 +223,7 @@ delete_context_files() (
         fi
         printf 'Warning: keeping %s: %s.\n' "$path" "$reason" >&2
         warned=true
-    done < <(jq -r '.repos[] | [.repo_root, .worktree_dir] | @tsv' "$dir/.zipline.json")
+    done <<<"$rows"
 
     if [[ -f "$agents" && ! -L "$agents" && "$(head -n 1 "$agents")" == '<!-- Generated by Zipline from .zipline.json. Do not edit. -->' ]]; then
         rm -- "$agents" || die "cannot remove $agents"
@@ -200,32 +238,49 @@ delete_context_files() (
     fi
 )
 
-write_context_metadata() {
-    local dir="$1" metadata="$2" tmp
-    tmp=$(mktemp "$dir/.zipline.json.XXXXXX") || die 'cannot create temporary metadata'
-    if ! printf '%s\n' "$metadata" >"$tmp" || ! mv "$tmp" "$dir/.zipline.json"; then
-        rm -f "$tmp"
-        die "failed to update $dir/.zipline.json"
+# Lock the directory, not the manifest inode that gets replaced. A stale
+# picker cannot overwrite a newer membership change. Call in a subshell.
+lock_context() {
+    local current
+    exec 9<"$1" || die 'cannot open context directory'
+    flock -n 9 || die 'context is being updated; retry later'
+    if [[ -n $2 ]]; then
+        current=$(context_snapshot "$WORKSPACES" "$1") || die 'invalid context'
+        [[ $current == "$2" ]] || die 'context changed; reopen the picker'
+    elif [[ -e $1/.zipline.json || -L $1/.zipline.json ]]; then
+        die 'context already exists'
     fi
 }
 
-save_context() {
-    write_context_metadata "$1" "$2"
-    regenerate_context_files "$1"
-}
+set_context_archived() (
+    local data=${3:-} tmp
+    if [[ -z $data ]]; then data=$(context_snapshot "$WORKSPACES" "$1") || die 'invalid context'; fi
+    lock_context "$1" "$data"
+    tmp=$(mktemp "$1/.zipline.json.XXXXXXXX") || die 'cannot create temporary metadata'
+    trap 'rm -f -- "$tmp"' EXIT
+    jq --argjson archive "$2" 'if $archive then .archived = true else del(.archived) end' <<<"$data" >"$tmp" &&
+        mv -fT -- "$tmp" "$1/.zipline.json" || die 'cannot update archive state'
+)
 
-regenerate_context_files() {
-    local context_dir="$1"
-    local context_file="$context_dir/.zipline.json"
-    local agents="$context_dir/AGENTS.md" tmp
-    local marker='<!-- Generated by Zipline from .zipline.json. Do not edit. -->'
-
-    if [[ -L "$agents" ]] || { [[ -e "$agents" ]] && [[ "$(head -n 1 "$agents")" != "$marker" ]]; }; then
+check_generated_instructions() {
+    local agents=$1/AGENTS.md
+    [[ ! -L $agents && ( ! -e $agents || ( -f $agents && $(head -n 1 -- "$agents") == '<!-- Generated by Zipline from .zipline.json. Do not edit. -->' ) ) ]] ||
         die "refusing to overwrite custom instructions: $agents"
-    fi
-    is_context_dir "$context_dir" || die "invalid context metadata: $context_file"
-    tmp=$(mktemp "$context_dir/.AGENTS.md.XXXXXX") || die "failed to create temporary instructions"
-    if ! jq -r --arg marker "$marker" '
+}
+
+# The manifest is the sole grant authority. Publish it last, after both
+# outputs are prepared. Restore prior instructions if the final rename fails.
+save_context() (
+    local dir=$1 agents=$1/AGENTS.md data tmp
+    umask 077
+    local marker='<!-- Generated by Zipline from .zipline.json. Do not edit. -->'
+    data=$(context_snapshot "$WORKSPACES" "$dir" "$2") || die 'invalid context membership'
+    lock_context "$dir" "${3:-}"
+    check_generated_instructions "$dir"
+    tmp=$(mktemp -d "$dir/.zipline-save.XXXXXXXX") || die 'cannot stage context'
+    trap 'rm -rf -- "$tmp"' EXIT
+    jq . <<<"$data" >"$tmp/manifest" || die 'cannot prepare context manifest'
+    jq -r --arg marker "$marker" '
         $marker, "", "# Context: \(.name)", "", "Shared branch: `\(.branch)`", "",
         "Work directly in the listed worktrees. Treat each repository independently.", "",
         "- Read AGENTS.md in each worktree, if present, before editing files there.",
@@ -233,10 +288,24 @@ regenerate_context_files() {
         "- Do not modify other worktrees or branches unless explicitly requested.",
         (.repos[] | "", "## \(.repo_root | split("/") | last)", "",
             "- Worktree: `\(.worktree_dir)`")
-    ' "$context_file" >"$tmp" || ! mv "$tmp" "$agents"; then
-        rm -f "$tmp"
-        die "failed to update $agents"
+    ' <<<"$data" >"$tmp/instructions" || die 'cannot prepare context instructions'
+    if [[ -f $agents ]]; then cp -p -- "$agents" "$tmp/previous" || die 'cannot back up instructions'; fi
+    trap '' INT TERM HUP
+    mv -fT -- "$tmp/instructions" "$agents" || die 'cannot publish instructions'
+    if ! mv -fT -- "$tmp/manifest" "$dir/.zipline.json"; then
+        if [[ -f $tmp/previous ]]; then
+            mv -fT -- "$tmp/previous" "$agents" || { trap - EXIT; die "recover instructions from $tmp/previous"; }
+        else
+            rm -f -- "$agents"
+        fi
+        die 'cannot publish context membership'
     fi
+)
+
+regenerate_context_files() {
+    local data
+    data=$(context_snapshot "$WORKSPACES" "$1") || die 'invalid context'
+    save_context "$1" "$data" "$data"
 }
 
 select_repo_root() {
@@ -272,6 +341,8 @@ pick_context_repos() {
 with_context_repos() {
     local metadata="$1" branch="$2" selected="$3" alias root path
     while IFS=$'\t' read -r alias root; do
+        [[ ${root%/*} == "$WORKSPACES" && ${root##*/} == "$alias" && -d $root/.bare && ! -L $root/.bare &&
+            $(realpath -e -- "$root") == "$root" ]] || die 'invalid context repository'
         path=$(context_worktree "$root" "$branch") || die "cannot prepare $alias on $branch"
         metadata=$(jq --arg root "$root" --arg path "$path" \
             '.repos += [{repo_root: $root, worktree_dir: $path}]' <<<"$metadata") || die "cannot add $alias"
@@ -294,33 +365,37 @@ create_context_flow() {
     metadata=$(with_context_repos "$metadata" "$branch" "$selected") || return 1
 
     mkdir "$dir" || die "failed to create context directory: $dir"
-    save_context "$dir" "$metadata"
+    save_context "$dir" "$metadata" || { rmdir -- "$dir" 2>/dev/null || :; return 1; }
     open_tmux_session "$dir" already-fetched
 }
 
 add_repo_flow() {
-    local dir="$1" selected root path branch metadata previous_count
+    local dir="$1" selected root path branch metadata previous_count original
+    original=$(context_snapshot "$WORKSPACES" "$dir") || die 'invalid context membership'
+    check_generated_instructions "$dir"
     selected=$(pick_context_repos "$dir") || return 0
     [[ -n "$selected" ]] || return 0
-    metadata=$(<"$dir/.zipline.json")
+    metadata=$original
     branch=$(jq -er '.branch' <<<"$metadata") || die 'missing context branch'
     zipline_git check-ref-format --branch "$branch" >/dev/null || die "invalid branch: $branch"
     previous_count=$(jq '.repos | length' <<<"$metadata") || die 'invalid context metadata'
     metadata=$(with_context_repos "$metadata" "$branch" "$selected") || return 1
-    save_context "$dir" "$metadata"
+    save_context "$dir" "$metadata" "$original" || return 1
 
     while IFS=$'\t' read -r root path; do
         add_editor_window "$root" "$path" "$dir"
     done < <(jq -r --argjson start "$previous_count" \
-        '.repos[$start:][] | [.repo_root, .worktree_dir] | @tsv' <<<"$metadata")
+        '.repos[$start:][] | [.repo_root, .worktree_dir] | join("\t")' <<<"$metadata")
 }
 
 remove_repo_flow() {
-    local dir="$1" output root metadata
-    output=$(jq -r '.repos[] | [(.repo_root | split("/") | last), .repo_root] | @tsv' "$dir/.zipline.json" \
+    local dir="$1" output root metadata original
+    original=$(context_snapshot "$WORKSPACES" "$dir") || die 'invalid context membership'
+    jq -e '.repos | length > 1' <<<"$original" >/dev/null || die 'cannot remove the last member; archive or delete the context instead'
+    output=$(jq -r '.repos[] | [(.repo_root | split("/") | last), .repo_root] | join("\t")' <<<"$original" \
         | fzf --prompt='remove repo> ' --delimiter=$'\t' --with-nth=1) || return 0
     [[ -n "$output" ]] || return 0
     root=${output#*$'\t'}
-    metadata=$(jq --arg root "$root" 'del(.repos[] | select(.repo_root == $root))' "$dir/.zipline.json") || die "cannot remove $root"
-    save_context "$dir" "$metadata"
+    metadata=$(jq --arg root "$root" 'del(.repos[] | select(.repo_root == $root))' <<<"$original") || die "cannot remove $root"
+    save_context "$dir" "$metadata" "$original"
 }

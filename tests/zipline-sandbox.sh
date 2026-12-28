@@ -39,6 +39,14 @@ for root in "$one" "$two"; do
     git -C "$root/.bare" worktree add -q -b topic "$root/topic"
     git -C "$root/.bare" worktree add -q -b sibling "$root/sibling"
 done
+# A slash in the default branch is not a nested checkout directory.
+(
+    git init -qb releases/main "$fixture/releases"
+    git -C "$fixture/releases" -c user.name=Test -c user.email=test@example.invalid commit --allow-empty -qm initial
+    tree=$(setup_bare_repo "$fixture/releases" "$WORKSPACES/releases")
+    [[ $tree == "$WORKSPACES/releases/releases-main" && $(branch_for_worktree "$tree") == releases/main ]]
+    "$lib/../../scripts/sandbox" --check-worktree "$tree"
+)
 # Exercise real host management against a local origin. Ordinary Git must
 # still run the canary; only Zipline should suppress it.
 (
@@ -278,6 +286,41 @@ jq -n --arg first "$one" --arg second "$two" '
      repos: ([$second, $first] | map(member))}
 ' > "$ctx/.zipline.json"
 regenerate_context_files "$ctx"
+# Reject every path before dispatching even the first fetch. Exercise the
+# real manifest reader and prove that a stale picker or failed write cannot
+# change the next launch's set of grants.
+(
+    original=$(context_snapshot "$WORKSPACES" "$ctx")
+    reduced=$(jq -c '.repos |= .[1:]' <<<"$original")
+    cp "$ctx/AGENTS.md" "$fixture/instructions"
+    cp "$ctx/.zipline.json" "$fixture/manifest"
+    # shellcheck disable=SC2016
+    for filter in '.repos[1].worktree_dir = $bad' '.repos[1].repo_root = .repos[0].repo_root' \
+        '.repos[1].worktree_dir += "\\tbad"' '.repos = []' '., .'; do
+        jq --arg bad "$one/main" "$filter" <<<"$original" >"$ctx/.zipline.json"
+        if (sync_worktree() { touch "$fixture/fetched"; }; sync_context "$ctx"); then exit 1; fi
+        [[ ! -e $fixture/fetched ]]
+    done
+    cp "$fixture/manifest" "$ctx/.zipline.json"
+    echo custom >"$ctx/AGENTS.md"
+    if save_context "$ctx" "$reduced" "$original"; then exit 1; fi
+    cmp "$fixture/manifest" "$ctx/.zipline.json"
+    [[ $(<"$ctx/AGENTS.md") == custom ]]
+    cp "$fixture/instructions" "$ctx/AGENTS.md"
+    # Fail just the final rename, after the replacement instructions exist.
+    if (mv() { [[ ${!#} != "$ctx/.zipline.json" ]] && command mv "$@"; }; save_context "$ctx" "$reduced" "$original"); then exit 1; fi
+    cmp "$fixture/manifest" "$ctx/.zipline.json"
+    cmp "$fixture/instructions" "$ctx/AGENTS.md"
+    save_context "$ctx" "$reduced" "$original"
+    if (remove_repo_flow "$ctx"); then exit 1; fi
+    if save_context "$ctx" "$original" "$original"; then exit 1; fi
+    [[ $(context_snapshot "$WORKSPACES" "$ctx") == "$reduced" ]]
+    set_context_archived "$ctx" true "$reduced"
+    [[ -z $(matching_context_for_worktree "$a") && $(contexts_for_worktree "$a") == "$ctx" ]]
+    set_context_archived "$ctx" false
+    save_context "$ctx" "$original" "$reduced"
+    cmp "$fixture/instructions" "$ctx/AGENTS.md"
+)
 touch "$ctx/private"
 launch "$a" "$ctx" <<'SH'
 set -eu
@@ -295,6 +338,37 @@ launch "$ctx" "$ctx" <<< '[[ -f ~/shared ]]'
 tmux new-session -ds bootstrap -c "$fixture" /usr/bin/sleep 90
 tmux set-option -g base-index 1
 tmux set-option -g default-shell /usr/bin/bash
+# Verify literal tmux names, numeric IDs, stale rows and repeated opens.
+(
+    ZIPLINE_SANDBOX=false
+    tmux set-option -g default-command 'exec /usr/bin/sleep 60'
+    connect_tmux_session() { printf '%s\n' "$1"; }
+    bootstrap_id=$(session_id_for_name bootstrap)
+    for label in 'name#S:part' "$bootstrap_id"; do
+        mkdir "$fixture/$label"
+        sid=$(open_tmux_session "$fixture/$label" directory)
+        [[ $sid != "$bootstrap_id" && $(tmux display-message -pt "$sid:" '#{session_path}') == "$fixture/$label" ]]
+        [[ $(open_tmux_session "$fixture/$label" directory) == "$sid" ]]
+        close_tmux_session "$sid"
+        tmux has-session -t '=bootstrap:'
+        replacement=$(open_tmux_session "$fixture/$label" directory)
+        [[ $replacement != "$sid" ]]
+        if request_session_close "$sid"; then exit 1; fi
+        tmux has-session -t "$replacement:"
+        close_tmux_session "$replacement"
+    done
+    dotted=$WORKSPACES/lab.test/blue
+    mkdir -p "$dotted" "${dotted%/*}/.bare"
+    sid=$(tmux new-session -dPs lab.test-blue -c "$dotted" -F '#{session_id}' /usr/bin/sleep 60)
+    [[ $(open_tmux_session "$dotted" already-fetched) == "$sid" ]]
+    tmux rename-session -t "$sid" renamed-directory
+    tmux set-option -t "$sid" @zipline-sandbox "$(jq -cn --arg dir "$one/main" '{kind:"directory",selected:$dir,worktrees:[]}')"
+    worktree_in_use "$one/main"
+    worktree_in_use "$one/main/nested"
+    if worktree_in_use "$one/main-sibling"; then exit 1; fi
+    close_tmux_session "$sid"
+    tmux set-option -gu default-command
+)
 # Neither Host nor a legacy session with a matching network is a workspace.
 if (check_session_mode bootstrap); then exit 1; fi
 tmux new-session -ds collision -c "$fixture" /usr/bin/sleep 60

@@ -194,7 +194,7 @@ setup_bare_repo() {
     local repo_url="$1"
     local repo_dir="$2"
     local bare_dir="$repo_dir/.bare"
-    local default_branch branch_ref
+    local default_branch branch_ref checkout
 
     mkdir -p "$WORKSPACES" || die "cannot create $WORKSPACES"
     mkdir "$repo_dir" || die "failed to create repo directory: $repo_dir"
@@ -225,20 +225,23 @@ setup_bare_repo() {
         die "failed to determine default branch"
     }
 
+    # Keep branch names intact in Git, but every checkout must be a
+    # direct child, including an origin whose default is releases/main.
+    checkout=$repo_dir/${default_branch//\//-}
     if branch_ref_exists "$repo_dir" "$default_branch"; then
         branch_ref=$(resolve_branch_ref "$repo_dir" "$default_branch")
-        if ! zipline_git -C "$repo_dir" worktree add -- "$repo_dir/$default_branch" "$branch_ref" >&2; then
+        if ! zipline_git -C "$repo_dir" worktree add -- "$checkout" "$branch_ref" >&2; then
             safe_remove_new_repo_dir "$repo_dir"
             die "failed to add default branch worktree: $default_branch"
         fi
         # A bare clone does not set up upstream tracking for local branches.
-        zipline_git -C "$repo_dir/$default_branch" branch --set-upstream-to="origin/$default_branch" >&2
-    elif ! zipline_git -C "$repo_dir" worktree add --orphan -b "$default_branch" -- "$repo_dir/$default_branch" >&2; then
+        zipline_git -C "$checkout" branch --set-upstream-to="origin/$default_branch" >&2 || die 'cannot configure upstream'
+    elif ! zipline_git -C "$repo_dir" worktree add --orphan -b "$default_branch" -- "$checkout" >&2; then
         safe_remove_new_repo_dir "$repo_dir"
         die "failed to add empty repository worktree: $default_branch"
     fi
 
-    printf '%s\n' "$repo_dir/$default_branch"
+    printf '%s\n' "$checkout"
 }
 
 list_branches() {

@@ -13,7 +13,7 @@ find_project_root() {
 list_repo_roots() {
     local root
     for root in "$WORKSPACES"/*; do
-        [[ -d "$root/.bare" && $root != *[[:cntrl:]]* ]] || continue
+        [[ -d "$root/.bare" && ! -L $root && ! -L $root/.bare && $root != *[[:cntrl:]]* ]] || continue
         printf '%s\t%s\n' "${root##*/}" "$root"
     done | sort -u
 }
@@ -56,14 +56,14 @@ render_workspaces() {
                 mode = mode ":" ($5 ~ /"agent":"off"/ ? "off" : "on")
             }
             indicator = ($1 ? "● " : $6 ? "○ " : "  ")
-            sessions[$2] = "[session]\t" indicator "\t" label "\t" mode "\t" $3
+            sessions[$2] = "[session]\t" indicator "\t" label "\t" mode "\t" $2 "\t" $3
             next
         }
         /^\$[0-9]+$/ {
             if ($0 in sessions) print sessions[$0]
             next
         }
-        { print "[dir]\t\t\tdir\t" $0 }
+        { print "[dir]\t\t\tdir\t" $0 "\t" $0 }
     ' - "$ZIPLINE_SNAPSHOT"
 }
 
@@ -139,12 +139,13 @@ pick_workspace() (
         header+=' | ctrl-e: edit context'
     fi
     while true; do
-        # Keep matching sessions closest to the bottom prompt.
+        # Field 5 is the action key (numeric ID or literal path). Field 6
+        # is display text only. Never resolve a stale row by its old label.
         render_workspaces >"$ZIPLINE_SNAPSHOT.rows" || return 1
         # Defer expansion of action variables to fzf's child shell.
         # shellcheck disable=SC2016
         output=$(fzf --ansi --layout=default --no-sort --delimiter=$'\t' \
-            --with-nth='{2}{5..}{3}' --accept-nth=$'{1}\t{5..}' --id-nth=1,5.. --bind='change:untrack-current' \
+            --with-nth='{2}{6..}{3}' --accept-nth=$'{1}\t{5}' --id-nth=1,5 --bind='change:untrack-current' \
             --with-shell='bash -c' --bind='every(1):transform:source "$ZIPLINE_SCRIPT"; refresh_workspaces' \
             --footer=' ' --bind='focus:transform-footer:source "$ZIPLINE_SCRIPT"; workspace_footer {4}' \
             --bind='tab:transform-footer:source "$ZIPLINE_SCRIPT"; workspace_footer {4} cycle' \
@@ -157,8 +158,8 @@ pick_workspace() (
         parse_fzf_output "${output#*$'\n'}" "${keys[@]}"
         [[ "$fzf_key" == ctrl-x ]] || break
         if [[ "$fzf_value" == $'[session]\t'* ]]; then
-            session=$(tmux display-message -p -t "=${fzf_value#*$'\t'}:" '#{session_id}')
-            [[ -n "$session" ]] && close_tmux_session "$session"
+            session=${fzf_value#*$'\t'}
+            request_session_close "$session" || :
         fi
     done
     case $(<"$ZIPLINE_SNAPSHOT.mode") in

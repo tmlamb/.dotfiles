@@ -105,6 +105,10 @@ def test_session():
                         pane.wait()
         launch(*args, 'true', reject=b'no longer listening')
     launch(*args, 'true', reject=b'Docker session unavailable')
+    # The automatically acquired service may disappear before the launcher
+    # attaches. Keep the ordinary shell, never an ambient Docker endpoint.
+    launch('--workspace', '--optional-docker-session', session, 'bash', '-c',
+           '[[ -z ${DOCKER_HOST:-} && ! -e /run/agent/docker.sock && ! -e /var/run/docker.sock ]]')
 
 
 test_session()

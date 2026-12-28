@@ -57,6 +57,10 @@ def start(session, owner, checkout, network, worker, *args):
 
 class Session:
     def __init__(self, owner, expected_start, network, scope):
+        # Verify delegated controllers inside the actual transient unit before
+        # advertising readiness or creating an activation socket.
+        from policy import check_scope
+        check_scope(ENGINE_CPUS, ENGINE_MEMORY_GIB << 30, ENGINE_TASKS)
         self.poll = select.poll()
         self.owner = os.pidfd_open(int(owner))
         self.poll.register(self.owner, select.POLLIN)

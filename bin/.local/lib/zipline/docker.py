@@ -57,9 +57,21 @@ def acquire(server, pane, scope, worker, *args, preflight=None):
             if not re.fullmatch(r'[a-f0-9]{32}:' + key, record):
                 raise ValueError('Docker scope changed; recreate the Zipline session')
             token = record.split(':')[0]
-            if (runtime / ('sandbox-docker.' + token)).exists():
-                # The launcher still checks ownership, checkout, policy and liveness.
-                return token
+            directory = runtime / ('sandbox-docker.' + token)
+            if directory.exists():
+                # Never probe a dormant listener or start a second engine over
+                # an active one. Only a confirmed dead unit can be replaced.
+                state = subprocess.check_output([
+                    '/usr/bin/systemctl', '--user', 'show', '--property=ActiveState',
+                    '--value', directory.name + '.service'], text=True, timeout=3).strip()
+                if state == 'active':
+                    digest = hashlib.sha256(os.fsencode(checkout)).hexdigest()
+                    endpoint = directory / f'{network}-{digest}' / 'engine.sock'
+                    if not endpoint.is_socket() or endpoint.is_symlink():
+                        raise RuntimeError('active Docker session has no usable socket; check the service')
+                    return token
+                if state not in ('inactive', 'failed'):
+                    raise RuntimeError('Docker service is transitioning; retry in a new shell')
         if preflight is not None:
             preflight(network)
         token = secrets.token_hex(16)
