@@ -1,0 +1,21 @@
+#!/bin/bash
+# Guest-only launcher for tmux Pi panes and direct shell commands.
+set -eu
+# Keep the event channel open across writes, but only for the Pi lifetime.
+if [[ ${ZIPLINE_VM_EVENTS:-} =~ ^[0-9a-f]{24}$ ]]; then
+    fifo=/run/agent/zipline-$ZIPLINE_VM_EVENTS
+    if mkfifo -m 600 "$fifo"; then exec 9<>"$fifo"; fi
+fi
+resources=(-e /run/agent/broker.ts)
+for entry in zipline.ts mentor/index.ts plan-mode/index.ts; do
+    [[ ! -f /run/agent/extensions/$entry ]] || resources+=(-e "/run/agent/extensions/$entry")
+done
+for dir in /run/agent/pi-skills /run/agent/skills; do
+    [[ ! -d $dir ]] || resources+=(--skill "$dir")
+done
+# Pi itself must start even in a directory with an unsupported Node pin.
+# Leave its tools on the project-aware PATH.
+if [[ -x /opt/workspace/node/system/node ]]; then
+    exec /opt/workspace/node/system/node /usr/local/bin/pi "${resources[@]}" "$@"
+fi
+exec /usr/local/bin/pi "${resources[@]}" "$@"

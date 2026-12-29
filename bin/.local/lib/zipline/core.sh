@@ -12,18 +12,20 @@ load_config() {
     ZIPLINE_WORKSPACES=${ZIPLINE_WORKSPACES:-$HOME/workspaces}
     ZIPLINE_EDITOR=${ZIPLINE_EDITOR:-}
     ZIPLINE_AGENT=${ZIPLINE_AGENT:-pi}
-    ZIPLINE_SANDBOX=${ZIPLINE_SANDBOX-false}
-    ZIPLINE_SANDBOX_NETWORK=${ZIPLINE_SANDBOX_NETWORK-none}
     ZIPLINE_SANDBOX_FORWARD=${ZIPLINE_SANDBOX_FORWARD:-}
     if [[ -f "$config" ]]; then
         # User configuration lives outside the repository.
         # shellcheck source=/dev/null
         source "$config" || die "failed to load $config"
     fi
+    # A running tmux server may still export the old fixed VM defaults.
+    # Reject any other value rather than silently changing the launch policy.
+    [[ ${ZIPLINE_SANDBOX_BACKEND-vm} == vm && ${ZIPLINE_SANDBOX_NETWORK-none} == none ]] ||
+        die 'remove obsolete ZIPLINE_SANDBOX_BACKEND and ZIPLINE_SANDBOX_NETWORK settings; use Ctrl-E for permissions'
+    ZIPLINE_SANDBOX=${ZIPLINE_SANDBOX-workspace}
     if [[ ${1:-} == picker ]]; then
-        # The picker always starts restricted, even after a previous host launch.
+        # Always start on Sandbox, even after a previous Host launch.
         ZIPLINE_SANDBOX=workspace
-        ZIPLINE_SANDBOX_NETWORK=none
     fi
     validate_session_config
     WORKSPACES=${ZIPLINE_WORKSPACES%/}
@@ -38,7 +40,6 @@ load_config() {
 validate_session_config() {
     case $ZIPLINE_SANDBOX in
         false) ;;
-        true|agent) die 'agent-only mode was retired; set ZIPLINE_SANDBOX=workspace to sandbox all panes' ;;
         workspace)
             ZIPLINE_EDITOR=${ZIPLINE_EDITOR:-nvim}
             [[ $ZIPLINE_EDITOR == nvim || $ZIPLINE_EDITOR == vim ]] || die 'workspace editor must be nvim or vim' ;;
@@ -46,7 +47,6 @@ validate_session_config() {
     esac
     ZIPLINE_EDITOR=${ZIPLINE_EDITOR:-vim}
     if [[ $ZIPLINE_SANDBOX != false ]]; then
-        [[ $ZIPLINE_SANDBOX_NETWORK == none || $ZIPLINE_SANDBOX_NETWORK == host ]] || die 'invalid sandbox network mode'
         [[ $ZIPLINE_AGENT =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.+-]*$ ]] || die 'sandbox agent must be a single executable name'
     fi
     if [[ -n $ZIPLINE_SANDBOX_FORWARD ]]; then

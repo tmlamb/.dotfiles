@@ -33,7 +33,7 @@ context_snapshot() {
     while IFS=$'\t' read -r root tree; do
         [[ ${root%/*} == "$base" && $root != "$dir" && ${tree%/*} == "$root" &&
             -O $root && $(realpath -e -- "$tree") == "$tree" ]] || return 1
-        "$lib/../../scripts/sandbox" --check-worktree "$tree" || return 1
+        /usr/bin/bash -p "$lib/vm-paths.sh" worktree "$tree" || return 1
     done <<<"$rows"
     printf '%s\n' "$data"
 }
@@ -176,6 +176,7 @@ finish_context_flow() {
     local dir="$1" action="$2" session answer branch metadata
     metadata=$(context_snapshot "$WORKSPACES" "$dir") || die "invalid context: $dir"
     session=$(context_session_id "$dir") || session=''
+    printf 'Zipline: %s affects host context files only. VM disks are retained; use vm-list and vm-recover if their host paths disappear.\n' "$action" >&2
     if [[ -n "$session" ]]; then
         printf 'Warning: this will close tmux session %s and all its windows.\n' "$session" >&2
     fi
@@ -326,16 +327,23 @@ list_context_candidates() {
 }
 
 pick_context_repos() {
-    local dir="${1:-}" header='tab: select | ctrl-n: clone repository'
+    local dir="${1:-}" bindings='tab:toggle+up,btab:toggle+down' refresh=''
 
-    # Reload the same filtered list and preserve Tab selections by repo name.
+    # Reload the same filtered list and preserve selections by repo name.
     # fzf expands these variables in its child shell.
     # shellcheck disable=SC2016
     local init='source "$ZIPLINE_SCRIPT"; load_config' reload='list_context_candidates "$ZIPLINE_CONTEXT_DIR"'
+    if [[ ${launch_picker:-} == picker ]]; then
+        bindings='tab:toggle+up'
+        # Ctrl-N runs in a new shell and may change the shared picker mode.
+        init+=' picker; launch_picker=picker'
+        # shellcheck disable=SC2016
+        refresh='+transform-footer(source "$ZIPLINE_SCRIPT"; workspace_footer dir)'
+    fi
     list_context_candidates "$dir" | ZIPLINE_SCRIPT="$(realpath "$0")" ZIPLINE_CONTEXT_DIR="$dir" \
-        fzf --multi --prompt='repos> ' --delimiter=$'\t' --with-nth=1 --id-nth=1 \
-            --header="$header" --with-shell='bash -c' --bind='tab:toggle+up,btab:toggle+down' \
-            --bind="ctrl-n:execute($init; create_repo_flow clone-only)+clear-query+reload-sync($init; $reload)"
+        launch_fzf --multi --prompt='repos> ' --delimiter=$'\t' --with-nth=1 --id-nth=1 \
+            --header='tab: select | ctrl-n: clone repository' --with-shell='bash -c' --bind="$bindings" \
+            --bind="ctrl-n:execute($init; create_repo_flow clone-only)+clear-query+reload-sync($init; $reload)$refresh"
 }
 
 with_context_repos() {
@@ -351,7 +359,7 @@ with_context_repos() {
 }
 
 create_context_flow() {
-    local name dir selected branch metadata
+    local name dir selected branch metadata launch_picker=${1:-}
     mkdir -p "$WORKSPACES" || die "failed to create workspaces directory: $WORKSPACES"
     name=$(prompt_unique_child_dir_required "$WORKSPACES" 'context directory') || return 0
     dir="$WORKSPACES/$name"
@@ -366,6 +374,7 @@ create_context_flow() {
 
     mkdir "$dir" || die "failed to create context directory: $dir"
     save_context "$dir" "$metadata" || { rmdir -- "$dir" 2>/dev/null || :; return 1; }
+    if [[ $launch_picker == picker ]]; then finish_workspace_picker; fi
     open_tmux_session "$dir" already-fetched
 }
 

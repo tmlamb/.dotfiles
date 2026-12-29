@@ -89,7 +89,7 @@ zipline_git() (
     case $operation in
         clone|fetch)
             zipline_transport_policy "$dir" || { printf 'Zipline: cannot verify Git transport policy.\n' >&2; return 1; } ;;
-        branch|check-ref-format|config|for-each-ref|merge|merge-base|rev-parse|show-ref|status|symbolic-ref|worktree)
+        branch|bundle|check-ref-format|config|for-each-ref|merge|merge-base|rev-parse|show-ref|status|symbolic-ref|worktree)
             export GIT_ALLOW_PROTOCOL='' || return 1 ;;
         *) printf 'Zipline: unsupported Git management operation.\n' >&2; return 1 ;;
     esac
@@ -151,7 +151,7 @@ get_default_branch() {
         return 0
     fi
 
-    branch=$(zipline_git -C "$project_root" branch -r --format='%(refname:short)' 2>/dev/null | sed 's#^origin/##' | sed '/^HEAD$/d' | sort -u | fzf --prompt='default branch> ' || true)
+    branch=$(zipline_git -C "$project_root" branch -r --format='%(refname:short)' 2>/dev/null | sed 's#^origin/##' | sed '/^HEAD$/d' | sort -u | launch_fzf --prompt='default branch> ' || true)
     [[ -n "$branch" ]] || return 1
     printf '%s\n' "$branch"
 }

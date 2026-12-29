@@ -106,6 +106,7 @@ sync_context() {
 
 sync_current() {
     local dir
+    printf 'Zipline: sync updates host checkouts only. Use git pull inside the VM with GitHub access enabled via Ctrl-E.\n' >&2
     if dir=$(find_context_root "$(pwd -P)"); then
         sync_context "$dir"
     elif dir=$(zipline_git rev-parse --show-toplevel 2>/dev/null); then

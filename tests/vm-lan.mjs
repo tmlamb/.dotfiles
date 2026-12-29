@@ -1,0 +1,64 @@
+// Run only via zipline-vm-lan.sh inside a disposable network namespace.
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { execFileSync, execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { createHash } from 'node:crypto';
+import { createServer } from 'node:http';
+import { connect } from 'node:net';
+import { once } from 'node:events';
+import { workspaceIngress } from '../bin/.local/lib/zipline/vm-ingress.mjs';
+import { listenNetwork } from '../bin/.local/lib/zipline/vm-network.mjs';
+
+const [, , runtime, socket] = process.argv;
+const { IngressGateway } = await import(createRequire(`${runtime}/package.json`).resolve('@earendil-works/gondolin'));
+const backend = createServer((req, res) => res.end(`${req.headers.host} ${req.headers['x-forwarded-host']}`));
+backend.on('upgrade', (req, client) => {
+  const accept = createHash('sha1').update(req.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
+  client.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+  client.on('error', () => {}).on('end', () => client.destroy());
+});
+backend.listen(0, '127.0.0.1');
+await once(backend, 'listening');
+const ingress = workspaceIngress({ server: { openIngressStream: () => connect(backend.address().port, '127.0.0.1') } }, IngressGateway);
+const port = '8081';
+const ip = '192.168.71.1';
+const url = `http://${ip}:${port}`;
+const [lan] = ingress.networks();
+assert.equal(lan.address, ip);
+assert.equal(ingress.networks().length, 1);
+await ingress.change(port, 'session');
+await assert.rejects(ingress.change(port, 'lan:zlan:0.0.0.0/0'));
+await assert.rejects(ingress.change(port, 'lan:zlan:192.168.71.1/16'));
+await assert.rejects(ingress.change(port, 'always'));
+const busy = createServer().listen(8081, ip);
+await once(busy, 'listening');
+await assert.rejects(ingress.change(port, lan.action), { code: 'EADDRINUSE' });
+assert.equal(ingress.list()[0].address, '127.0.0.1');
+busy.close();
+await ingress.change(port, lan.action);
+assert.equal(await (await fetch(url)).text(), `${ip}:8081 ${ip}:8081`);
+const curl = async (...args) => (await promisify(execFile)('curl', ['-qsS', '--noproxy', '*', '--max-time', '2', ...args, url])).stdout;
+assert.equal(await curl('--interface', '192.168.71.2'), `${ip}:8081 ${ip}:8081`);
+await assert.rejects(curl('--interface', '127.0.0.1'));
+for (const header of ['Host: localhost:8081', 'Origin: https://evil.invalid', 'Sec-Fetch-Site: cross-site']) {
+  assert.equal(await curl('-H', header, '-o', '/dev/null', '-w', '%{http_code}'), '403');
+}
+await assert.rejects(fetch('http://127.0.0.1:8081'));
+const ws = new WebSocket(`ws://${ip}:8081/hot`);
+await once(ws, 'open');
+const disconnected = once(ws, 'close');
+await ingress.change(port, 'session');
+await disconnected;
+await assert.rejects(curl());
+const control = await listenNetwork({ list: () => [] }, socket, ingress);
+console.log('ready');
+await once(process, 'SIGUSR2');
+assert.equal(ingress.list()[0].address, ip);
+execFileSync('ip', ['addr', 'del', `${ip}/24`, 'dev', 'zlan']);
+await new Promise(resolve => setTimeout(resolve, 2500));
+assert.deepEqual(ingress.list(), []);
+await ingress.close();
+control.close();
+backend.close();
+console.log('LAN address, subnet, Host/Origin, WebSocket disconnect, live switch and interface loss passed.');

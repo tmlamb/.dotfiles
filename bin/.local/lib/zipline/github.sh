@@ -67,7 +67,7 @@ choose_repo() {
     fi
 
     while true; do
-        output=$(repo_cache_lines | fzf \
+        output=$(repo_cache_lines | launch_fzf \
             --prompt='repo> ' \
             --delimiter=$'\t' \
             --with-nth=1 \
@@ -105,6 +105,8 @@ choose_repo() {
 
 create_repo_flow() {
     local repo_selection repo_url repo_name dir_name repo_dir worktree_path status
+    # Nested clone-only calls inherit the enclosing context picker's mode.
+    if [[ ${1:-} == picker ]]; then local launch_picker=picker; fi
 
     mkdir -p "$WORKSPACES" || die "failed to create workspaces directory: $WORKSPACES"
 
@@ -123,5 +125,6 @@ create_repo_flow() {
     [[ $status -eq 0 ]] || exit "$status"
 
     [[ ${1:-} == clone-only ]] && return 0
+    if [[ ${launch_picker:-} == picker ]]; then finish_workspace_picker; fi
     open_tmux_session "$worktree_path" already-fetched
 }

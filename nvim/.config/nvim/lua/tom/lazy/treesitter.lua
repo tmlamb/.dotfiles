@@ -6,7 +6,7 @@ return {
       local workspace = vim.env.XDG_CONFIG_HOME == '/opt/workspace'
       require'nvim-treesitter.configs'.setup({
         -- A list of parser names, or "all"
-        ensure_installed = workspace and {} or { "vimdoc", "javascript", "typescript", "c", "lua", "rust", "hurl", "dockerfile", "json" },
+        ensure_installed = workspace and {} or vim.fn.readfile(vim.fn.stdpath('config') .. '/parsers.txt'),
 
         -- Install parsers synchronously (only applied to `ensure_installed`)
         sync_install = false,

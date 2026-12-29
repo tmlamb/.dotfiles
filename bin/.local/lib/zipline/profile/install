@@ -1,0 +1,4 @@
+#!/bin/bash
+set -euo pipefail
+# Local, Alpine-signed packages only. Never grant a workspace build access.
+apk add --no-network --no-cache --repositories-file /dev/null ./apk/*.apk

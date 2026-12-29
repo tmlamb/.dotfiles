@@ -1,0 +1,24 @@
+#!/bin/bash
+# Resolve per command, not per shell: editor jobs and Pi can change directories
+# without an interactive chpwd hook. Never source or evaluate a project pin.
+set -eu
+root=/opt/workspace/node
+cmd=${0##*/}
+dir=$PWD
+while [[ -n $dir && $dir != / ]]; do
+    for file in .nvmrc .node-version; do
+        [[ -f $dir/$file ]] || continue
+        pin=''
+        read -r pin <"$dir/$file" || :
+        pin=${pin%$'\r'}
+        pin=${pin#v}
+        if [[ $pin =~ ^[0-9]+(\.[0-9]+){0,2}$ && -x $root/$pin/bin/$cmd ]]; then
+            exec "$root/$pin/bin/$cmd" "$@"
+        fi
+        printf 'Zipline: unsupported Node pin in %s/%s. Bundled versions: %s.\n' \
+            "$dir" "$file" "$(cut -d' ' -f1 /opt/workspace/node.versions | paste -sd, -)" >&2
+        exit 1
+    done
+    dir=${dir%/*}
+done
+exec "$root/system/$cmd" "$@"

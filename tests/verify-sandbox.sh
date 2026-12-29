@@ -7,6 +7,7 @@ if (( $# > 1 )) || [[ $# == 1 && $1 != --portable && $1 != --host ]]; then
     exit 2
 fi
 mode=${1:-all}
+vm_runtime=$HOME/.local/state/sandbox/gondolin-0.15.0
 umask 077
 log=$(mktemp)
 trap 'rm -f -- "$log"' EXIT
@@ -15,7 +16,6 @@ check() {
     local label=$1
     shift
     if "$@" >"$log" 2>&1; then
-        grep -E '^SKIP  (pnpm [0-9.]+ offline fixture \(not cached\)|Docker Compose client fixture \(not installed\))$' "$log" || true
         printf 'PASS  %s\n' "$label"
     else
         printf 'FAIL  %s\n' "$label" >&2
@@ -35,7 +35,10 @@ portable() (
     for file in install stowdirs bin/.local/scripts/{sandbox,zipline} "$lib"/*.sh tests/*.sh; do
         bash -n "$file"
     done
-    check 'Workspace Zsh profile' zsh -fn bin/.local/lib/sandbox/workspace.zsh
+    check 'Guest Zsh entry point' zsh -fn "$lib/profile/.zshrc"
+    check 'Personal Powerlevel10k configuration' zsh -fn zsh/.p10k.zsh
+    check 'Guest prompt' zsh -fn "$lib/profile/p10k.zsh"
+    check 'VM and profile scripts' shellcheck -s bash -x -P "$lib" "$lib"/{vm.sh,vm-install.sh,vm-paths.sh,vm-profile.sh,profile/build,profile/install,profile/pi,profile/node,profile/toolchain-env}
     # Check shared library variables in the complete Zipline entry point.
     check 'ShellCheck: Zipline and its libraries' shellcheck -s bash -ax -P "$lib" bin/.local/scripts/zipline
     check 'ShellCheck: sandbox and tests' shellcheck -s bash -x -P tests -P "$lib" \
@@ -43,7 +46,11 @@ portable() (
     check 'Doctor and updater fixtures' python3 -ISB tests/sandbox-doctor.py -v DoctorTest UpdaterTest
     check 'Pi extension types' npm --offline --ignore-scripts --prefix pi run typecheck
     check 'Pi extension behavior' npm --offline --ignore-scripts --prefix pi test
-    check 'Broker pressure with a private socket' node --test --test-name-pattern='^broker pressure$' tests/pi-broker.mjs
+    check 'VM Docker OCI trust defaults and opt-out' python3 -ISB tests/vm-docker.py
+    check 'Automatic VM profile builds, concurrency and retry' bash tests/vm-build.sh
+    check 'VM Git and Pi preference and resource allowlists' node --test tests/vm-{profile,pi}.mjs
+    check 'VM network grants, GitHub branch and credential policy' node --test tests/vm-{network,github}.mjs
+    check 'Broker pressure with a private socket' node --test tests/pi-broker.mjs
 )
 
 if [[ $mode != --host ]]; then
@@ -59,18 +66,25 @@ printf 'Installed-host checks\n'
 check 'Read-only doctor entry point' python3 -ISB tests/sandbox-doctor.py -v InstalledDoctorTest
 check 'Broker systemd unit compatibility' systemd-analyze --user verify pi-broker/.config/systemd/user/pi-broker.{socket,service}
 check 'Broker service restrictions, private activation, interrupted stream and restart' bash tests/sandbox-broker-unit.sh
-check 'Bootstrap, conflicts, reruns, directory grants and state separation' bash tests/sandbox-reinstall.sh
-check 'Isolation, failure handling, process cleanup and network policy' bash tests/sandbox.sh
-check 'Filtered IPv4 gateway against a disposable offline workstation' python3 -ISB tests/network-egress.py
-check 'Resource limits, policy failures, simultaneous startup, corrupt state and interrupted helpers' python3 -ISB tests/sandbox-lifecycle.py -v
-check 'Zipline Docker grants, shared engine, detach, recovery and revocation' python3 -ISB tests/zipline-docker.py
-check 'Docker live worktree, read-only Git metadata, outside sockets and substitution' python3 -ISB tests/docker-inputs.py
-check 'Docker supervisor: interrupted startup, owner loss, helper and supervisor crashes, revocation' python3 -ISB tests/docker-supervisor.py
+check 'Stow installation and state separation' bash tests/sandbox-reinstall.sh
+check 'Sandbox and Host picker flows' bash tests/workspace-sandbox.sh
 check 'Zipline contexts, session identity and terminal lifecycle' bash tests/zipline-sandbox.sh
-check 'Permission matrix: initial descriptors, shells and multi-repo context' bash tests/sandbox-permissions.sh
-check 'Workspace shell, history, network grants, npm lifecycle and tmux panes' bash tests/workspace-sandbox.sh
-check 'Neovim TypeScript diagnostics, completion and live edits' bash tests/workspace-editor.sh
-check 'Neovim clipboard and editor/post-editor permission matrix on headless Wayland' bash tests/workspace-clipboard.sh
-check 'Forwarded pane isolation, HTTP live updates and corrupted npm cache' node --test tests/workspace-network.mjs
-check 'Broker, Restricted and Networked Pi matrix, TUI, notification isolation and recovery' node --test --test-skip-pattern='^broker pressure$' tests/pi-broker.mjs
-printf '\nFor final acceptance checks, see Phase 8 in docs/sandbox-plan.md.\n'
+check 'VM disk inventory, backup and restore' bash tests/zipline-vm-disks.sh
+check 'VM picker deletion, Git warnings and abandoned import cleanup' bash tests/zipline-vm.sh --delete
+check 'Default VM ownership and session lifetime' bash tests/zipline-vm.sh
+check 'VM context editors and shared disk' bash tests/zipline-vm.sh --context
+check 'VM directory import confirmation and isolation' bash tests/zipline-vm.sh --directory
+check 'VM Pi turns, notifications and resume with fake provider' bash tests/zipline-vm.sh --pi
+check 'Live VM ports, Firefox and WebSocket reload from Pi edits' bash tests/zipline-vm.sh --browser
+check 'Session-only LAN forwarding on isolated interfaces and live switching' bash tests/zipline-vm-lan.sh
+check 'Expo Android manifest, cold Metro bundle and WebSocket edit update' bash tests/zipline-vm.sh --metro
+check 'VM agent-off profile and broker isolation' bash tests/zipline-vm.sh --agent-off
+check 'Guest crash, disk errors, interrupted import and branch identity' bash tests/zipline-vm.sh --faults
+check 'Offline Node and pnpm project selection in Zsh, Neovim and Pi' bash tests/zipline-vm.sh --toolchains
+check 'Offline Git, Delta, Zsh, Neovim, TypeScript diagnostics and profile refresh' bash tests/zipline-vm.sh --profile
+check 'VM guest root, distro QEMU, traced egress, concurrent ownership and failed policy' bash tests/zipline-vm-security.sh
+check 'Gondolin private and link-local destination protection' env ZIPLINE_TEST_RUNTIME="$vm_runtime" node --test tests/vm-network.mjs
+check 'VM Compose, Buildx, HTTPS trust, revocation and offline recovery' bash tests/zipline-vm.sh --docker
+check 'VM live Ctrl-E grant, retry, revocation and restart' bash tests/zipline-vm.sh --network
+check 'VM offline commits and live Git grant against a disposable remote' bash tests/zipline-vm.sh --git
+printf '\nFor migration results, see Phase 5 in docs/workspace-vm-plan.md.\n'

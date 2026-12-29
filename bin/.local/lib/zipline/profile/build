@@ -1,0 +1,71 @@
+#!/bin/bash
+# Runs only inside the online disposable build VM, without a workspace.
+set -euo pipefail
+cd /opt/workspace
+while read -r dest project rev; do
+    mkdir -p "$dest"
+    curl --retry 2 -fsSL "https://codeload.github.com/$project/tar.gz/$rev" | tar -xz --strip-components=1 -C "$dest"
+done <downloads
+mkdir -p apk tools nvim/parser
+apk update
+# Include Delta's non-base libraries and the full less pager for offline installs.
+apk fetch --output apk fzf gopls lua-language-server zsh-vcs delta less libgit2 libssh2 llhttp oniguruma
+npm install --prefix "$PWD/tools" --no-audit --no-fund --ignore-scripts typescript@5.9.3 typescript-language-server@5.1.3 \
+    vscode-langservers-extracted@4.10.0 @tailwindcss/language-server@0.14.29 prettier@3.6.2 corepack@0.34.5
+ln -s node_modules/.bin tools/bin
+# Build and load every selected grammar against Alpine's Neovim and musl.
+nvim -u NONE -i NONE -l parsers.lua
+# Use checksum-pinned musl releases. Keep the system runtime for Pi and for
+# unpinned directories. The last entry per major/minor supplies partial pins.
+mkdir -p node/system
+for cmd in node npm npx; do ln -s "$(command -v "$cmd")" "node/system/$cmd"; done
+while read -r version checksum; do
+    [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $checksum =~ ^[a-f0-9]{64}$ ]]
+    curl --retry 2 -fsSL "https://unofficial-builds.nodejs.org/download/release/v$version/node-v$version-linux-x64-musl.tar.gz" -o /tmp/node.tar.gz
+    echo "$checksum  /tmp/node.tar.gz" | sha256sum -c -
+    mkdir "node/$version"
+    tar -xzf /tmp/node.tar.gz --strip-components=1 -C "node/$version"
+    [[ $("node/$version/bin/node" -v) == "v$version" ]]
+    ln -sfn "$version" "node/${version%%.*}"
+    ln -sfn "$version" "node/${version%.*}"
+done <node.versions
+install -m755 node-shim tools/bin/node
+for cmd in npm npx; do ln -s node "tools/bin/$cmd"; done
+export COREPACK_HOME=$PWD/corepack COREPACK_DEFAULT_TO_LATEST=0
+# Avoid mutating project files or downloading package managers at runtime.
+tools/bin/corepack enable --install-directory "$PWD/tools/bin" pnpm
+while read -r version; do
+    # Downloads through the mediated registry can be interrupted. Newer
+    # pnpm releases also fetch a platform binary on first use.
+    for attempt in 1 2 3; do
+        if tools/bin/corepack install -g "pnpm@$version" && tools/bin/corepack "pnpm@$version" --version; then break; fi
+        (( attempt < 3 )) || exit 1
+        sleep 1
+    done
+done <pnpm.versions
+printf '2\n' >version
+bash install
+delta --version
+less --version >/dev/null
+export XDG_CONFIG_HOME=/opt/workspace ZDOTDIR=/opt/workspace TERM=xterm-256color
+export PATH=/opt/workspace/tools/bin:$PATH
+# shellcheck disable=SC1091
+source ./toolchain-env
+mkdir -p /tmp/pinned/app
+while read -r version _; do
+    printf '%s\n' "$version" >/tmp/pinned/.nvmrc
+    (cd /tmp/pinned/app && [[ $(node -v) == "v$version" ]] && npm -v)
+done <node.versions
+rm /tmp/pinned/.nvmrc
+while read -r version; do
+    printf '{"packageManager":"pnpm@%s"}\n' "$version" >/tmp/pinned/package.json
+    (cd /tmp/pinned/app && [[ $(pnpm -v) == "$version" ]])
+done <pnpm.versions
+script -qec 'zsh -ic "autoload -Uz vcs_info && vcs_info && whence -w p10k && command -v fzf && alias vi"' /dev/null </dev/null
+# Fail on visible startup errors (some plugins use silent! internally).
+cd /tmp
+printf '# Instructions\n\n**Example**\n' >AGENTS.md
+nvim --headless AGENTS.md \
+    '+lua assert(vim.treesitter.get_parser(0, "markdown")); assert(vim.treesitter.language.add("markdown_inline"))' \
+    '+lua assert(require("telescope")); assert(vim.treesitter.language.add("typescript")); assert(vim.fn.executable("typescript-language-server") == 1)' +qa >startup.log 2>&1
+if [[ -s startup.log ]]; then cat startup.log >&2; exit 1; fi

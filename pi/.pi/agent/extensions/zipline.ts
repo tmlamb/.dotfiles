@@ -5,7 +5,9 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 // Never block the TUI if the host listener has gone away or the pipe is full.
 function notify(state: "idle" | "unread" | "working") {
     try {
-        const fd = openSync("/run/agent/zipline-unread", constants.O_WRONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
+        const channel = process.env.ZIPLINE_VM_EVENTS ?? "";
+        if (!/^[a-f0-9]{24}$/.test(channel)) return;
+        const fd = openSync(`/run/agent/zipline-${channel}`, constants.O_WRONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
         try { writeSync(fd, { idle: "0", unread: "1", working: "2" }[state]); }
         finally { closeSync(fd); }
     } catch { /* Notifications are optional. */ }
@@ -13,7 +15,7 @@ function notify(state: "idle" | "unread" | "working") {
 
 export default function (pi: ExtensionAPI) {
     // Only defer to tmux when its policy indicator is configured and visible.
-    if (!process.env.PI_SANDBOX_NETWORK) {
+    if (process.env.ZIPLINE_VM !== "1") {
         pi.on("session_start", (_, ctx) => {
             if (ctx.mode === "tui") {
                 const covered = process.env.TMUX_PANE && spawnSync("/usr/bin/python3",
@@ -25,7 +27,7 @@ export default function (pi: ExtensionAPI) {
     }
 
     const pane = process.env.TMUX_PANE ?? "";
-    const sandbox = process.env.ZIPLINE_UNREAD === "1" && !!process.env.PI_SANDBOX_NETWORK;
+    const sandbox = process.env.ZIPLINE_VM === "1" && !!process.env.ZIPLINE_VM_EVENTS;
     if (!sandbox && (!pane || !process.env.TMUX)) return;
 
     const flag = "@zipline-unread";

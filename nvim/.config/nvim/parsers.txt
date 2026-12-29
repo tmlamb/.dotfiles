@@ -1,0 +1,14 @@
+c
+dockerfile
+hurl
+javascript
+json
+lua
+markdown
+markdown_inline
+query
+rust
+tsx
+typescript
+vim
+vimdoc

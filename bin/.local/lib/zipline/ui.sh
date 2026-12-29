@@ -24,13 +24,34 @@ parse_fzf_output() {
     fi
 }
 
+launch_fzf() {
+    local -a options=()
+    if [[ ${launch_picker:-} == picker ]]; then
+        # shellcheck disable=SC2016
+        options=(--ansi --with-shell='bash -c' --footer="$(workspace_footer dir)"
+            --bind='btab:transform-footer:source "$ZIPLINE_SCRIPT"; workspace_footer dir cycle')
+    fi
+    fzf "${options[@]}" "$@"
+}
+
+# Keep Shift-Tab available even when the next step is free-form text, not a list.
+prompt_line() {
+    local value
+    if [[ ${launch_picker:-} == picker ]]; then
+        launch_fzf --prompt="$1: " --info=hidden --bind=enter:accept-or-print-query </dev/null
+    else
+        printf '%s: ' "$1" >&2
+        read -r value </dev/tty || return 1
+        printf '%s\n' "$value"
+    fi
+}
+
 prompt_with_default() {
     local prompt="$1"
     local default="$2"
     local value
 
-    printf '%s [%s]: ' "$prompt" "$default" >&2
-    read -r value </dev/tty || return 1
+    value=$(prompt_line "$prompt [$default]") || return 1
     printf '%s\n' "${value:-$default}"
 }
 
@@ -39,8 +60,7 @@ prompt_required() {
     local value
 
     while true; do
-        printf '%s: ' "$prompt" >&2
-        read -r value </dev/tty || return 1
+        value=$(prompt_line "$prompt") || return 1
         [[ -n "$value" ]] && {
             printf '%s\n' "$value"
             return 0

@@ -11,9 +11,8 @@ util-linux
 systemd
 stow
 
-# Isolation, runtime policy and HTTPS trust store.
-bubblewrap
-libseccomp
+# Workspace VM and HTTPS trust store.
+qemu-system-x86
 python
 ca-certificates
 
@@ -22,25 +21,23 @@ fzf
 git
 github-cli
 iproute2
-nftables
-slirp4netns
 jq
 neovim
 openssh
 ripgrep
 tmux
+wl-clipboard
+xdg-utils
 zsh
 
-# Verification suite, including the isolated headless Wayland test.
+# VM builds and verification, including an isolated browser profile.
 curl
 diffutils
-libcap
-patch
+firefox
 procps-ng
 shellcheck
-sway
+strace
 tar
-wl-clipboard
 
 # Build tools for restoring editor plugins, parsers and language servers.
 gcc

@@ -17,18 +17,19 @@ GIT = ['/usr/bin/git', '--no-lazy-fetch', '-c', 'core.fsmonitor=false', '-c', 'c
 
 def scan(command, mounts=(), data=b''):
     # No checkout, home, service sockets, provider credentials or internet.
-    args = ['/usr/bin/bwrap', '--unshare-user', '--unshare-all', '--disable-userns',
-            '--die-with-parent', '--new-session', '--clearenv', '--cap-drop', 'ALL',
-            '--ro-bind', '/usr', '/usr', '--symlink', 'usr/bin', '/bin',
-            '--symlink', 'usr/lib', '/lib', '--symlink', 'usr/lib', '/lib64',
-            '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp', '--chdir', '/tmp',
-            '--setenv', 'PATH', '/usr/bin', '--setenv', 'HOME', '/tmp',
-            '--setenv', 'OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY', '/db']
+    args = ['/usr/bin/systemd-run', '--user', '--pipe', '--wait', '--collect', '--quiet',
+            '--expand-environment=no', '-p', 'PrivateNetwork=yes', '-p', 'PrivateDevices=yes',
+            '-p', 'PrivatePIDs=yes', '-p', 'NoNewPrivileges=yes', '-p', 'RestrictNamespaces=yes',
+            '-p', 'TemporaryFileSystem=/:ro', '-p', 'TemporaryFileSystem=/tmp', '-p', 'WorkingDirectory=/tmp',
+            '-p', 'BindReadOnlyPaths=/usr /usr/bin:/bin /usr/lib:/lib /usr/lib:/lib64', '-p', 'RuntimeMaxSec=120']
     for src, dest in mounts:
-        args.extend(['--ro-bind', src, dest])
-    args.extend(['--remount-ro', '/', '--', *command])
+        if any(c in str(src) + str(dest) for c in ' \t\n:\\%'):
+            raise ValueError('unsupported scanner path')
+        args.extend(['-p', f'BindReadOnlyPaths={src}:{dest}'])
+    args.extend(['--', '/usr/bin/env', '-i', 'PATH=/usr/bin', 'HOME=/tmp',
+                 'OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY=/db', *command])
     # Never forward scanner logs, snippets or raw reports to the terminal.
-    return sp.run(args, input=data, capture_output=True, timeout=120, env={'PATH': '/usr/bin'})
+    return sp.run(args, input=data, capture_output=True, timeout=130, env={'PATH': '/usr/bin', 'XDG_RUNTIME_DIR': f'/run/user/{os.getuid()}'})
 
 
 def git(*args):
@@ -66,9 +67,9 @@ def static(root):
     files = git('ls-files', '-z', '--', 'bin/.local/lib', 'pi-broker/.local/lib',
                 'pi/.pi/agent/extensions', updater).decode().split('\0')
     selected = [name for name in files if name.endswith(('.py', '.js', '.mjs', '.ts')) or name == updater]
-    required = {updater, 'pi/.pi/agent/extensions/zipline.ts', 'bin/.local/lib/sandbox/toolchains.py'}
+    required = {updater, 'pi/.pi/agent/extensions/zipline.ts', 'bin/.local/lib/sandbox/doctor.py'}
     if not required.issubset(selected):
-        raise ValueError('missing indexed updater, Zipline extension or toolchain helper')
+        raise ValueError('missing indexed updater, Zipline extension or doctor helper')
     for name in selected:
         # Give the extensionless updater a language suffix in the private copy.
         dest = sources / (name + '.py' if name == updater else name)

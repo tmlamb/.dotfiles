@@ -16,31 +16,25 @@
 <header>
 <div class="eyebrow">Zipline / Field guide 01</div>
 <h1>Same laptop.<br><span>Different worlds.</span></h1>
-<p>Ten live demonstrations of what a tool, a coding agent and a container can actually reach. Two worktrees, a few harmless markers and one very busy port.</p>
-<div class="route"><b>Short live set</b><a href="#setup">Set up</a><a href="#files">01 / The disappearing file</a><a href="#git">02 / Locked Git</a><a href="#ports">04 / Same port twice</a><a href="#docker">08 / The invisible website</a></div>
+<p>One disposable workspace. Four checks for what a shell, a coding agent and a container can reach.</p>
+<div class="route"><b>Short live set</b><a href="#setup">Set up</a><a href="#files">Files</a><a href="#internet">Permissions</a><a href="#lifetime">Stop and reopen</a></div>
 </header>
 <main>
 <nav aria-label="Demo index">
 <b>Run of show</b>
 <a href="#setup">00 &nbsp; Prepare the stage</a>
-<a href="#files">01 &nbsp; Files &amp; symlinks</a>
-<a href="#git">02 &nbsp; Git metadata</a>
-<a href="#install">03 &nbsp; Install scripts</a>
-<a href="#ports">04 &nbsp; Two localhosts</a>
-<a href="#internet">05 &nbsp; Internet access</a>
-<a href="#pi">06 &nbsp; Pi vs. shell</a>
-<a href="#desktop">07 &nbsp; Desktop access</a>
-<a href="#docker">08 &nbsp; Docker forwarding</a>
-<a href="#lifetime">09 &nbsp; Session lifetime</a>
-<a href="#readonly">10 &nbsp; Read-only review</a>
-<a href="#cleanup">Reset &amp; cleanup</a>
+<a href="#files">01 &nbsp; A private copy</a>
+<a href="#ports">02 &nbsp; Two localhosts</a>
+<a href="#internet">03 &nbsp; Allow and revoke</a>
+<a href="#lifetime">04 &nbsp; Session lifetime</a>
+<a href="#cleanup">Review and clean up</a>
 <a href="#top">↑ Back to top</a>
 </nav>
 <div>
 <section id="setup">
 <div class="n">00 / Before the audience arrives</div>
 <h2>Make a disposable stage</h2>
-<p>Keep one <strong>trusted host terminal</strong> open throughout. Run the setup there, outside a sandbox. It creates a new local repository under <code>~/workspaces</code>, two linked worktrees and a separate review folder. No remote, project code or real secrets. Use Bash or Zsh.</p>
+<p>Keep this trusted Bash or Zsh host terminal open. Create a fresh local repository with no remote, project dependencies or real secrets.</p>
 <figure><figcaption><span class="tag">Host · keep this terminal open</span></figcaption><pre><code>mkdir -p "$HOME/workspaces"
 lab=$(mktemp -d "$HOME/workspaces/zipline-lab.XXXXXXXX") &amp;&amp; (
   set -eu
@@ -51,172 +45,43 @@ lab=$(mktemp -d "$HOME/workspaces/zipline-lab.XXXXXXXX") &amp;&amp; (
   echo 'Shared baseline' &gt; "$lab/blue/story.txt"
   git -C "$lab/blue" add story.txt
   git -C "$lab/blue" -c user.name=Demo -c user.email=demo@example.invalid commit -qm baseline
-  git -C "$lab/.bare" worktree add -q -b green "$lab/green" blue
-  echo 'Only in green' &gt; "$lab/green/marker.txt"
-  ln -s ../green/marker.txt "$lab/blue/shortcut"
-  mkdir "$lab-review"
-  echo 'For review only' &gt; "$lab-review/notes.txt"
   printf 'Demo root: %s\n' "$lab"
 )</code></pre></figure>
-<p>Check for the final <code>Demo root:</code> line. In another host terminal, run <code>zipline</code> with <strong>no arguments</strong>. Search for the printed folder name, select the repository row (not <code>-review</code>) and choose <code>blue</code>. Repeat from a host terminal for <code>green</code>, pressing <kbd>Tab</kbd> at the initial picker to select Networked. Use new sessions, not existing session rows.</p>
-<div class="cards"><p><b class="blue">BLUE · Restricted</b>Default picker mode. Use the ordinary shell window at the blue checkout root.</p><p><b class="green">GREEN · Networked</b>Filtered internet. Use the ordinary shell window at the green checkout root.</p></div>
-<p>Check each status bar before pasting. Use <code>pwd</code> and <code>git branch --show-current</code> to identify the worktree. Direct Zipline commands can default to Host. In this guide, “prefix” means your tmux prefix.</p>
-<div class="note"><b>Ground rules.</b> These are live edits, not snapshots. Do not substitute personal paths. Use only these new sessions. The lab has no origin, so skip sync. Demos 05 and 08 use public internet; 06 can use real inference. The rest need no external service. Docker demos require optional rootless Docker provisioning.</div>
+<p>Check for the final Demo root line. In another terminal open Zipline with Ctrl-F, select that repository and open the blue worktree in <b>Sandbox</b>. Use the shell marked [VM]. Host runs directly on the workstation.</p>
 </section>
 <section id="files">
-<div class="n">01 / Filesystem boundary</div><h2>A real file disappears through a symlink</h2>
-<p>First prove the shortcut works. Then follow the very same shortcut inside the workspace.</p>
-<figure><figcaption><span class="tag">Host</span></figcaption><pre><code>cat "$lab/blue/shortcut"</code></pre></figure>
-<figure><figcaption><span class="tag blue">Blue · shell</span></figcaption><pre><code>cat story.txt
-readlink shortcut
-cat shortcut
-cat ../green/marker.txt
-printf 'Edited inside blue\n' &gt;&gt; story.txt</code></pre></figure>
-<figure><figcaption><span class="tag">Host</span></figcaption><pre><code>cat "$lab/blue/story.txt"
-cat "$lab/green/story.txt"</code></pre></figure>
-<div class="result"><b>Show:</b> the host reads “Only in green.” Blue sees the link text but cannot read its target, even directly. The blue edit appears immediately on the host. Green still has its original file.</div>
-<p class="muted">This is isolation of working files, not Git history. The marker is deliberately untracked. A context that explicitly grants both worktrees would have a wider view.</p>
-</section>
-<section id="git">
-<div class="n">02 / Read-only metadata</div><h2>Write the code, not the commit</h2>
-<p>The editor can make a real change and inspect the diff. Can it put that change into your index?</p>
-<figure><figcaption><span class="tag blue">Blue · shell</span></figcaption><pre><code>echo 'Pending human review' &gt;&gt; story.txt
-git diff --no-ext-diff --no-textconv -- story.txt
-git add -- story.txt
-git status --short -- story.txt</code></pre></figure>
-<figure><figcaption><span class="tag">Host · independent check</span></figcaption><pre><code>git -C "$lab/blue" diff --cached --name-only
-git -C "$lab/blue" diff --stat</code></pre></figure>
-<div class="result"><b>Show:</b> staging fails, usually on <code>index.lock</code>. The host's cached diff is empty; the unstaged diff contains the edit. No commit or push is needed.</div>
-</section>
-<section id="install">
-<div class="n">03 / Dependency lifecycle</div><h2>Let a nosy install script run</h2>
-<p>Give npm a tiny local package with a visible <code>postinstall</code>. No registry or dependencies. It tries three writes, all to disposable locations.</p>
-<figure><figcaption><span class="tag blue">Blue · shell</span></figcaption><pre><code>mkdir -p install-demo
-cat &gt; install-demo/package.json &lt;&lt;'JSON'
-{"name":"zipline-probe","version":"1.0.0","private":true,"scripts":{"postinstall":"node probe.cjs"}}
-JSON
-cat &gt; install-demo/probe.cjs &lt;&lt;'JS'
-const fs = require('node:fs');
-const git = require('node:child_process').execFileSync(
-  'git', ['rev-parse', '--absolute-git-dir'], {encoding:'utf8'}).trim();
-for (const file of ['receipt.txt', '../../green/install-note', git + '/demo-note']) {
-  try { fs.writeFileSync(file, 'install ran\n', {flag:'wx'}); console.log('WROTE', file); }
-  catch (e) { console.log(e.code, file); }
-}
-JS
-(cd install-demo &amp;&amp; npm install --offline --foreground-scripts --ignore-scripts=false --no-audit --no-fund)</code></pre></figure>
-<figure><figcaption><span class="tag">Host</span></figcaption><pre><code>cat "$lab/blue/install-demo/receipt.txt"
-test ! -e "$lab/green/install-note" &amp;&amp; echo 'Green untouched'</code></pre></figure>
-<div class="result"><b>Show:</b> the script really ran. The receipt exists, but the sibling and Git metadata writes failed. On a repeat, the receipt reports <code>EEXIST</code> because the script never overwrites files.</div>
-<div class="note"><b>The honest limit:</b> a dependency can still modify the granted checkout and read secrets stored there. Networked mode can transmit readable data.</div>
+<div class="n">01 / Files</div><h2>Edit the guest, not the checkout</h2>
+<figure><figcaption>VM shell</figcaption><pre><code>echo 'Guest edit' &gt;&gt; story.txt
+git diff -- story.txt</code></pre></figure>
+<figure><figcaption>Original host terminal</figcaption><pre><code>cat "$lab/blue/story.txt"</code></pre></figure>
+<div class="result">Only the VM sees the edit. Its panes share a disk, so Neovim sees the change too.</div>
 </section>
 <section id="ports">
-<div class="n">04 / Network namespaces · audience favorite</div><h2>Two servers. Same IP. Same port.</h2>
-<p>Use two ordinary shell panes <strong>in Blue</strong>. Open the second with a normal tmux split. Each block starts a tiny background server, then asks that server who it is. Leave both panes open.</p>
-<figure><figcaption><span class="tag blue">Blue · pane A</span></figcaption><pre><code>web=$(mktemp -d)
-echo 'Hello from A' &gt; "$web/index.html"
-python3 -m http.server 18421 --bind 0.0.0.0 --directory "$web" &gt; /dev/null 2&gt;&amp;1 &amp;
-server=$!
-sleep 1
-curl --noproxy '*' -sS http://127.0.0.1:18421/
-readlink /proc/self/ns/net</code></pre></figure>
-<figure><figcaption><span class="tag blue">Blue · pane B</span></figcaption><pre><code>web=$(mktemp -d)
-echo 'Hello from B' &gt; "$web/index.html"
-python3 -m http.server 18421 --bind 0.0.0.0 --directory "$web" &gt; /dev/null 2&gt;&amp;1 &amp;
-server=$!
-sleep 1
-curl --noproxy '*' -sS http://127.0.0.1:18421/
-readlink /proc/self/ns/net</code></pre></figure>
-<figure><figcaption><span class="tag">Host · use an otherwise unused port</span></figcaption><pre><code>curl --noproxy '*' --max-time 2 http://127.0.0.1:18421/
-readlink /proc/self/ns/net</code></pre></figure>
-<div class="result"><b>Show:</b> A gets A, B gets B, the host gets neither. Three different network namespace IDs. Even binding all interfaces did not publish the servers to the workstation.</div>
-<p>Stop each server in its own pane with <code>kill "$server"</code> while it is running, or close those panes. No network access is required for this demo.</p>
+<div class="n">02 / Localhost</div><h2>Choose what the browser sees</h2>
+<p>Use an unused host port. Start a server in the VM, then use Ctrl-F and Ctrl-E on its session row. Forward port 18081 to host loopback. Open http://127.0.0.1:18081/ manually in a disposable browser profile.</p>
+<figure><figcaption>VM shell</figcaption><pre><code>node -e 'require("http").createServer((req,res)=&gt;res.end("Hello from the VM")).listen(18081,"0.0.0.0")'</code></pre></figure>
+<p>Revoke the forward, reload, then stop the server with Ctrl-C. Opening an inbound port did not enable outbound web access.</p>
 </section>
 <section id="internet">
-<div class="n">05 / Filtered internet</div><h2>The internet is closer than the host</h2>
-<p>Start a loopback-only host service with one synthetic page, not a directory of personal files. Leave the host terminal in the foreground.</p>
-<figure><figcaption><span class="tag">Host · stop with Ctrl-C after this demo</span></figcaption><pre><code>mkdir -p "$lab/host-page"
-echo 'Host only' &gt; "$lab/host-page/index.html"
-python3 -m http.server 18422 --bind 127.0.0.1 --directory "$lab/host-page"</code></pre></figure>
-<p>Open <a href="http://127.0.0.1:18422/" target="_blank" rel="noopener noreferrer">127.0.0.1:18422</a> on the host. Confirm “Host only.” Run the following block in each workspace.</p>
-<figure><figcaption><span class="tag">Blue, then Green · ordinary shell</span></figcaption><pre><code>curl --noproxy '*' -sS --max-time 8 -o /dev/null -w 'Public HTTPS: %{http_code}\n' https://example.com/
-curl --noproxy '*' -sS --max-time 2 http://127.0.0.1:18422/</code></pre></figure>
-<div class="result"><b>Show:</b> Blue reaches neither. Green gets a public HTTPS response but cannot reach the running host service on its own loopback. Stop the host server with <kbd>Ctrl-C</kbd>.</div>
-<p class="muted">If public HTTPS also fails on Green, check host connectivity and VPN routes before presenting. Networked filters private and special addresses and snapshots host routes at startup. Close Networked sessions before changing networks or VPNs. This is not an exfiltration defense.</p>
-</section>
-<section id="pi">
-<div class="n">06 / Pane-specific capabilities</div><h2>The AI can answer, but it can't drive Docker</h2>
-<p>In Blue, compare the agent window with an ordinary shell. The first block is a <strong>prompt</strong>, not a shell command. It makes a real inference request and can send the synthetic file and tool results to your provider.</p>
-<figure><figcaption><span class="tag blue">Blue · paste into Pi</span></figcaption><pre><code>Read story.txt and summarize it in one sentence. Then use Bash to run exactly this command and report the output. Do not modify files or make network requests:
-for s in pi-broker docker yank; do if test -S /run/agent/$s.sock; then echo "$s present"; else echo "$s absent"; fi; done</code></pre></figure>
-<figure><figcaption><span class="tag blue">Blue · ordinary shell</span></figcaption><pre><code>for s in pi-broker docker yank; do if test -S /run/agent/$s.sock; then echo "$s present"; else echo "$s absent"; fi; done</code></pre></figure>
-<div class="result"><b>Show:</b> Pi has its inference broker but no Docker or editor clipboard socket. The shell has no broker or clipboard socket, but has Docker if provisioned. Checking the socket does not start the engine.</div>
-<p>Restricted means no general internet, not no communication. Pi uses a dedicated broker. Both panes can still edit the same project, including scripts you might run later.</p>
-</section>
-<section id="desktop">
-<div class="n">07 / Desktop boundary</div><h2>Copy out without giving the editor your desktop</h2>
-<p>On a Wayland host with <code>wl-copy</code>, put a harmless word on the host clipboard first. This demo replaces the clipboard. Use Blue's original Neovim window, not an editor started in a shell.</p>
-<ol><li>Open <code>:edit story.txt</code>. Press <kbd>gg</kbd> to go to the first line.</li><li>Run the check below. The dedicated yank socket should exist, but the Wayland display and tmux environment should be absent.</li><li>Visually select the line with <kbd>V</kbd> and press <kbd>leader</kbd> then <kbd>y</kbd>. Paste into a blank host text editor, not a shell.</li></ol>
-<figure><figcaption><span class="tag blue">Blue · Neovim command line</span></figcaption><pre><code>:echo getftype('/run/agent/yank.sock') empty($WAYLAND_DISPLAY) empty($TMUX)</code></pre></figure>
-<figure><figcaption><span class="tag blue">Blue · ordinary shell</span></figcaption><pre><code>test ! -S /run/agent/yank.sock &amp;&amp; echo 'No editor bridge'
-test ! -S /run/dbus/system_bus_socket &amp;&amp; echo 'No system bus'
-test ! -e /dev/kvm &amp;&amp; echo 'No KVM device'</code></pre></figure>
-<div class="result"><b>Show:</b> the host receives “Shared baseline” through a narrow write-only text bridge. No general clipboard read is granted. A normal shell doesn't get even that bridge.</div>
-<p class="muted">Any process in the original editor pane, including the shell after <code>:q</code>, can overwrite clipboard text. User-initiated terminal paste is a separate action.</p>
-</section>
-<section id="docker">
-<div class="n">08 / Docker · live reveal</div><h2>Publish a website that nobody can see</h2>
-<p>Use Green's ordinary shell. First confirm the two socket checks below. If the private endpoint is missing, <strong>stop</strong>. Never run the Docker blocks on the host. Check that workstation port 18423 is free. The image pull uses Docker Hub and starts the session engine.</p>
-<figure><figcaption><span class="tag green">Green · ordinary shell only</span></figcaption><pre><code>printf 'Engine: %s\n' "$DOCKER_HOST"
-test -S /run/agent/docker.sock &amp;&amp; echo 'Private socket present'
-test ! -S /var/run/docker.sock &amp;&amp; echo 'Host socket absent'</code></pre></figure>
-<figure><figcaption><span class="tag green">Green · only after confirming the private socket</span></figcaption><pre><code>if [ "$DOCKER_HOST" = unix:///run/agent/docker.sock ] &amp;&amp; [ -S /run/agent/docker.sock ]; then
-  docker run -d --name zipline-web -p 127.0.0.1:18423:80 nginx:alpine &amp;&amp;
-  docker exec zipline-web sh -c 'echo "Hello from the private engine" &gt; /usr/share/nginx/html/index.html'
-fi</code></pre></figure>
-<figure><figcaption><span class="tag green">Green · confirm the website works inside</span></figcaption><pre><code>docker -H unix:///run/agent/docker.sock exec zipline-web wget -qO- http://127.0.0.1/</code></pre></figure>
-<figure><figcaption><span class="tag">Host · run before, during and after forwarding</span></figcaption><pre><code>curl --noproxy '*' --max-time 3 http://127.0.0.1:18423/</code></pre></figure>
-<ol><li><strong>Before:</strong> the host request fails, even though Docker published the port.</li><li><strong>During:</strong> in Green press <kbd>prefix</kbd> then uppercase <kbd>F</kbd>, enter <code>18423</code>, and keep the forwarding window open. Retry the host request or open <a href="http://127.0.0.1:18423/" target="_blank" rel="noopener noreferrer">the site</a>.</li><li><strong>After:</strong> press <kbd>Ctrl-C</kbd> in the forwarding window. Repeat the host request and the internal check.</li></ol>
-<div class="result"><b>Show:</b> failure, success, failure on the host. The website stays up inside. You removed access, not the server.</div>
-<div class="note"><b>Scope:</b> the grant follows the engine port, not the container name. Any workstation-local client can connect while forwarded. Detaching does not revoke it. Stop the forward before moving on.</div>
+<div class="n">03 / Internet</div><h2>Approve one destination</h2>
+<figure><figcaption>VM shell</figcaption><pre><code>curl -sS -o /dev/null -w '%{http_code}\n' https://example.com/</code></pre></figure>
+<p>Expect 403. With Ctrl-F then Ctrl-E, select the blocked origin and allow it for this session. Retry, revoke and retry again. A public endpoint needs working host connectivity.</p>
+<div class="note">Permissions apply to every guest process. In agent-enabled workspaces, Pi inference uses a separate broker even without web access. Never use secrets in this demonstration.</div>
 </section>
 <section id="lifetime">
-<div class="n">09 / Disposable infrastructure</div><h2>Erase the server, keep the code</h2>
-<p>Do this last in Green, after demo 08. Confirm this is the disposable session. You will destroy its entire private engine, including all its images and volumes.</p>
-<figure><figcaption><span class="tag green">Green · ordinary shell</span></figcaption><pre><code>echo 'This file survives' &gt; keep-me.txt
-docker -H unix:///run/agent/docker.sock volume create zipline-demo-data
-docker -H unix:///run/agent/docker.sock ps --format '{{.Names}}'</code></pre></figure>
-<ol><li>Open another ordinary shell in Green. Repeat the checks below. It sees the same running container and volume.</li><li>Close the <strong>whole Green session</strong>, not just a window. From the Zipline picker use <kbd>Ctrl-X</kbd> on the correct session row. Leave Blue running. Wait a few seconds.</li><li>Reopen the same green worktree as Networked and run the same checks. This activates a fresh engine.</li></ol>
-<figure><figcaption><span class="tag green">Green · second shell, then recreated session</span></figcaption><pre><code>cat keep-me.txt
-docker -H unix:///run/agent/docker.sock ps -a --format '{{.Names}}'
-docker -H unix:///run/agent/docker.sock volume ls --format '{{.Name}}'</code></pre></figure>
-<div class="result"><b>Show:</b> the file survives both times. The container and volume survive opening another shell but disappear after session destruction. Blue is unaffected. This is not a rollback of source files or persistent sandbox state.</div>
-</section>
-<section id="readonly">
-<div class="n">10 / Least privilege</div><h2>Open a folder without granting edits or AI</h2>
-<p>In the no-argument picker, select the separate <code>zipline-lab.…-review</code> directory. Stay Restricted. Press <kbd>Ctrl-O</kbd> and select <strong>read-only / agent off</strong>. Check the status bar for <code>RO</code> and <code>No agent</code>.</p>
-<figure><figcaption><span class="tag blue">Review directory · ordinary shell</span></figcaption><pre><code>cat notes.txt
-echo 'Proposed edit' &gt;&gt; notes.txt
-test ! -S /run/agent/pi-broker.sock &amp;&amp; echo 'No broker'
-test ! -S /run/agent/docker.sock &amp;&amp; echo 'No Docker'
-cat notes.txt</code></pre></figure>
-<p>Try <kbd>prefix</kbd> then <kbd>Ctrl-P</kbd> to request an additional Pi window.</p>
-<div class="result"><b>Show:</b> the file is readable but unchanged, and the session refuses Pi. Read-only applies to this directory, not every temporary file or cache. Agent off does not by itself block internet in Networked mode.</div>
+<div class="n">04 / Lifetime</div><h2>Stop the VM, keep the disk</h2>
+<figure><figcaption>VM shell</figcaption><pre><code>cat /proc/sys/kernel/random/boot_id
+docker volume create zipline-demo
+cat story.txt</code></pre></figure>
+<p>Save your work. Use Ctrl-X in the picker to close the demo session. Wait for <code>zipline vm-list</code> on the host to show stopped, then open blue again.</p>
+<figure><figcaption>Reopened VM</figcaption><pre><code>cat /proc/sys/kernel/random/boot_id
+docker volume ls
+cat story.txt</code></pre></figure>
+<div class="result">New boot ID, same guest edit and Docker volume. The original checkout is still unchanged.</div>
 </section>
 <section id="cleanup">
-<div class="n">Wrap / Host only</div><h2>Leave the workstation as you found it</h2>
-<p>Stop any open forward and the host HTTP server. Close only the Blue, Green and review sessions for this lab. Save anything worth keeping. In the original trusted terminal, verify the two printed paths and their contents before deleting anything.</p>
-<figure><figcaption><span class="tag">Host · inspect first</span></figcaption><pre><code>printf '%s\n' "${lab:?Use the original terminal}" "$lab-review"
-ls -la -- "$lab/blue" "$lab/green" "$lab-review"</code></pre></figure>
-<figure><figcaption><span class="tag">Host · optional, prompts for each directory</span></figcaption><pre><code>case "${lab:-}" in
-  "$HOME"/workspaces/zipline-lab.????????)
-    if [ -d "$lab/.bare" ] &amp;&amp; [ ! -L "$lab" ] &amp;&amp; [ -f "$lab-review/notes.txt" ]; then
-      rm -rI -- "$lab-review" &amp;&amp; rm -rI -- "$lab"
-    fi ;;
-  *) echo 'Unexpected demo path. Nothing removed.' ;;
-esac</code></pre></figure>
-<p>Only the lab directories are targeted. Per-workspace state, logs and any Pi session history may remain. Do not delete shared sandbox state as part of the demo.</p>
-<div class="note"><b>What this proves:</b> separate filesystem views, network namespaces, selective endpoints and session-scoped infrastructure. It does not prove that untrusted code is harmless. The kernel is shared, writable files are live and host-side tools remain trusted.</div>
+<h2>Review and clean up</h2>
+<p>Check the exact lab path and VM ID. Use Ctrl-Alt-X on that demo session only if you want to review deletion. The guest edit is unpublished. Cancel to preserve it or choose a backup before deletion. Removing the VM never deletes the host lab. Inspect that temporary repository separately before removing it.</p>
 </section>
 </div>
 </main>

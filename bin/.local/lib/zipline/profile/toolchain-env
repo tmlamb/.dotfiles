@@ -1,0 +1,5 @@
+# Sourced at pane launch, including non-interactive editors and Pi tools.
+export COREPACK_HOME=/opt/workspace/corepack
+export COREPACK_DEFAULT_TO_LATEST=0 COREPACK_ENABLE_NETWORK=0 COREPACK_ENABLE_AUTO_PIN=0
+# Corepack has already selected the pinned pnpm. Don't fetch a second copy.
+export pnpm_config_pm_on_fail=ignore

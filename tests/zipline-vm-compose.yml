@@ -1,0 +1,18 @@
+services:
+  web:
+    image: zipline-test:local
+    build:
+      context: .
+      dockerfile_inline: |
+        FROM alpine:3.23
+        RUN apk add --no-cache busybox-extras
+        CMD ["httpd", "-f", "-p", "8080", "-h", "/www"]
+    volumes:
+      - ./www:/www:ro
+      - data:/data
+    ports: ["127.0.0.1:8080:8080"]
+  client:
+    image: zipline-test:local
+    command: ["wget", "-qO-", "http://web:8080/"]
+volumes:
+  data:

@@ -1,19 +1,23 @@
 open_worktree() {
-    local root=${1:-} output path
+    local root=${1:-} output path launch=sync
+    # Nested command substitutions share the picker's mode file, not shell variables.
+    local launch_picker=${2:-}
     if [[ -z "$root" ]]; then
         root=$(find_project_root "$(pwd -P)") || root=$(select_repo_root) || return 0
     fi
-    output=$(list_worktrees "$root" | fzf --prompt="${root##*/} worktree> " \
+    output=$(list_worktrees "$root" | launch_fzf --prompt="${root##*/} worktree> " \
         --delimiter=$'\t' --with-nth=1,3 --expect=ctrl-n --header='ctrl-n: add worktree' || true)
     [[ -n "$output" ]] || return 0
     parse_fzf_output "$output" ctrl-n
     if [[ "$fzf_key" == ctrl-n ]]; then
         path=$(choose_branch_for_repo "$root") || return $?
         [[ -n "$path" ]] || return 0
-        open_tmux_session "$path" already-fetched
+        launch=already-fetched
     else
-        open_tmux_session "$(cut -f2 <<<"$fzf_value")"
+        path=$(cut -f2 <<<"$fzf_value")
     fi
+    if [[ $launch_picker == picker ]]; then finish_workspace_picker; fi
+    open_tmux_session "$path" "$launch"
 }
 
 fetch_for_selection() {
@@ -68,7 +72,7 @@ choose_branch_for_repo() {
     done < <(list_worktrees "$root")
     output=$(list_branches "$root" | while IFS= read -r branch; do
         printf '%s\t%s\n' "$branch" "${checked_out[$branch]:-}"
-    done | fzf --prompt="${root##*/} branch> " --expect=ctrl-n --header='ctrl-n: create branch from default branch' || true)
+    done | launch_fzf --prompt="${root##*/} branch> " --expect=ctrl-n --header='ctrl-n: create branch from default branch' || true)
     [[ -n "$output" ]] || return 0
     parse_fzf_output "$output" ctrl-n
     if [[ "$fzf_key" == ctrl-n ]]; then
