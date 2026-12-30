@@ -1,0 +1,35 @@
+#!/usr/bin/bash
+# PID 1, only in the disposable installer initramfs.
+set -euo pipefail
+[[ $$ == 1 ]] || exit 1
+export PATH=/usr/bin HOME=/root LC_ALL=C
+trap 'sync; exec busybox poweroff -f' EXIT
+mount -t devtmpfs devtmpfs /dev
+mount -t proc proc /proc
+mkdir -p /dev/shm /dev/pts
+mount -t tmpfs -o mode=1777 tmpfs /dev/shm
+mount -t devpts -o gid=5,mode=620,ptmxmode=666 devpts /dev/pts
+ln -s /proc/self/fd /dev/fd
+ln -s /proc/self/fd/0 /dev/stdin
+ln -s /proc/self/fd/1 /dev/stdout
+ln -s /proc/self/fd/2 /dev/stderr
+mount -t sysfs sysfs /sys
+mount -t ext4 /dev/vda /mnt
+mount -t ext4 -o ro /dev/vdb /seed
+mkdir -p /mnt/{var/lib/pacman,dev,proc,sys,run,seed,etc/pacman.d/hooks}
+for dir in dev dev/shm dev/pts proc sys run seed; do mount --bind "/$dir" "/mnt/$dir"; done
+# Archives already verified against the host pacman trust database. This config
+# is ephemeral, not the installed system's pacman.conf.
+printf '[options]\nArchitecture = auto\nLocalFileSigLevel = Never\n' >/etc/pacman.conf
+# The launcher boots the packaged kernel directly, without a bootloader.
+ln -s /dev/null /mnt/etc/pacman.d/hooks/90-mkinitcpio-install.hook
+# Preserve normal pacstrap install reasons. The Ansible pacman module queries
+# both explicit and dependency packages before applying the shared manifest.
+pacman -U --asdeps --noconfirm --noprogressbar --root /mnt --hookdir /mnt/etc/pacman.d/hooks /seed/packages/*.pkg.tar.zst
+mapfile -t bootstrap </seed/bootstrap
+pacman -D --root /mnt --asexplicit -- "${bootstrap[@]}"
+rm /mnt/etc/pacman.d/hooks/90-mkinitcpio-install.hook
+chroot /mnt /usr/bin/bash /seed/configure
+for dir in seed run sys proc dev/pts dev/shm dev; do umount "/mnt/$dir"; done
+umount /mnt
+echo ZIPLINE_LAB_PROVISIONED

@@ -1,0 +1,98 @@
+#!/usr/bin/bash
+# Guest only, chrooted into the fresh Arch root by provision.
+set -euo pipefail
+[[ -f /seed/revision && -b /dev/vdb && ! -e /etc/zipline-lab ]]
+export PATH=/usr/bin HOME=/root LC_ALL=C.UTF-8
+install -m644 /seed/revision /etc/zipline-lab
+echo zipline-lab >/etc/hostname
+echo LANG=C.UTF-8 >/etc/locale.conf
+printf '127.0.0.1 localhost zipline-lab\n::1 localhost\n' >/etc/hosts
+useradd -m -u 1000 -G wheel,kvm -s /bin/bash tom
+# No password logins. Only the dedicated Lab public key is accepted.
+usermod -p '*' tom
+printf 'tom ALL=(ALL:ALL) NOPASSWD: ALL\n' >/etc/sudoers.d/lab
+chmod 440 /etc/sudoers.d/lab
+cp /seed/ssh_host_ed25519_key{,.pub} /etc/ssh/
+chmod 600 /etc/ssh/ssh_host_ed25519_key
+cat >/etc/ssh/sshd_config.d/10-lab.conf <<'SSH'
+HostKey /etc/ssh/ssh_host_ed25519_key
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin no
+AllowUsers tom
+AllowAgentForwarding no
+AllowTcpForwarding remote
+AllowStreamLocalForwarding remote
+StreamLocalBindUnlink yes
+X11Forwarding no
+SSH
+cat >/etc/systemd/network/10-lab.network <<'NET'
+[Match]
+Driver=virtio_net
+[Network]
+Address=10.0.2.15/24
+LinkLocalAddressing=no
+IPv6AcceptRA=no
+NET
+printf 'd /run/agent 0700 tom tom -\n' >/etc/tmpfiles.d/lab.conf
+systemctl enable sshd systemd-networkd
+systemctl mask systemd-networkd-wait-online.service
+install -d /opt/lab
+install -m644 /seed/broker.ts /opt/lab/broker.ts
+cp -a /seed/pi /opt/lab/node_modules
+chmod -R a+rX /opt/lab
+cp -a /seed/home/. /home/tom/
+cd /home/tom
+mkdir -p workspaces/fixture .local/lib .local/state/sandbox/"$(</seed/runtime)"
+# Expose only the verified, read-only local package set. Leave the installed
+# pacman configuration and keyring alone; remove this temporary database below.
+mkdir -p /var/lib/pacman/sync
+cp /seed/repo/lab.db /var/lib/pacman/sync/lab.db
+cat >/run/lab-pacman.conf <<'PACMAN'
+[options]
+Architecture = auto
+[lab]
+Server = file:///seed/repo
+SigLevel = Never
+PACMAN
+tar -xf /seed/runtime.tar -C ".local/state/sandbox/$(</seed/runtime)"
+cat >.local/bin/pi <<'PI'
+#!/usr/bin/bash
+set -eu
+[[ -S /run/agent/pi-broker.sock ]] || { echo 'Attach with zl lab to enable inference.' >&2; exit 1; }
+exec "$HOME/.local/bin/node" /opt/lab/node_modules/.bin/pi -e /opt/lab/broker.ts "$@"
+PI
+chmod 755 .local/bin/pi
+cat >.bashrc <<'BASH'
+export PATH="$HOME/.local/bin:$HOME/.local/scripts:$PATH"
+export ZIPLINE_LAB=1 EDITOR=nvim
+alias zl=zipline
+PS1='\[\e[35m\][LAB]\[\e[0m\] \w \$ '
+BASH
+cp .bashrc .bash_profile
+printf 'export ZIPLINE_LAB=1\n' >.zshenv
+chown -R tom:tom /home/tom
+chmod 700 .ssh
+chmod 600 .ssh/authorized_keys
+runuser -u tom -- bash -e <<'USER'
+cd ~/.dotfiles
+git init -q -b zipline-dev
+git config user.name 'Lab developer'
+git config user.email 'lab@localhost'
+git add .
+git commit -qm "Lab baseline from $(</etc/zipline-lab)"
+git tag lab-base
+cd ~/ansible
+sha256sum --check /seed/ansible.sha256
+ANSIBLE_NOCOLOR=1 ansible-playbook -i 'localhost,' -c local local.yml \
+    --tags lab -e ansible_python_interpreter=/usr/bin/python3
+cd ~/.dotfiles
+# No host parser cache is imported. Later edits still invalidate this baseline.
+stamp=("$HOME"/.local/state/sandbox/gondolin-*/profile-v*.inputs)
+[[ ${#stamp[@]} == 1 && -f ${stamp[0]} ]]
+bash bin/.local/lib/zipline/vm-profile.sh --digest >"${stamp[0]}"
+[[ -L ~/.local/scripts/zipline && -L ~/.zshrc && -x ~/.local/bin/node ]]
+printf 'fixture\n' >~/workspaces/fixture/README.md
+USER
+rm /run/lab-pacman.conf /var/lib/pacman/sync/lab.db
+install -m644 /seed/ansible.sha256 /etc/zipline-lab-ansible.sha256

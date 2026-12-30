@@ -58,9 +58,10 @@ Reopening a VM does not reimport host changes. `zipline sync` acts on host check
 
 **Boundary:** a separate tmux server and state directories prevent accidental interference, not malicious host code execution. Review first. Run untrusted changes only in a disposable environment. Never grant the development guest the host tmux socket, systemd manager, Docker socket, SSH agent or arbitrary host command execution.
 
-## 5. Optional: disposable Arch workstation tests
+## 5. Arch development workstation
 
-- [ ] If host-only checks remain frequent or disruptive, build a disposable Arch VM for package installation, Stow, login shells, desktop configuration and systemd tests. Reset it between runs and use synthetic credentials and repositories.
-- [ ] Evaluate nested KVM only in that dedicated lab if needed. Do not make nested virtualization a prerequisite for ordinary workspace development. Keep a real-host smoke test for hardware, desktop and isolation behavior the lab cannot reproduce.
+- [x] [Zipline Lab](zipline-lab.md) runs an independent headless Arch installation with Stow, guest sudo, systemd and brokered Pi inference. `zl lab` opens Pi directly. `zl lab test` uses a disposable clone and a fake provider.
+- [x] Verify nested KVM, Gondolin and a real agent-off Zipline workspace without requiring nested virtualization for ordinary workspaces.
+- [ ] Keep real-host checks for desktop, hardware, external networking and isolation behavior the offline Lab cannot reproduce. Reviewed promotion is still separate from the Lab's untrusted patch export.
 
 **Target workflow:** edit and test in Sandbox, review a local diff, promote to an isolated host worktree, run the relevant integration tier, then merge and deploy intentionally. Keep the feature-branch workflow available as a fallback throughout.

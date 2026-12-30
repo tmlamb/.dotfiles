@@ -14,6 +14,9 @@ function shell(file: 'host.sh' | 'vm.sh', ...args: string[]) {
 }
 
 function main([cmd = '', ...args]: string[]) {
+  if (cmd === 'lab') {
+    return replace('/usr/bin/python', ['-IB', join(import.meta.dirname, 'lab/main.py'), ...args]);
+  }
   if (cmd === 'vm-list' || cmd === 'vm-backups') {
     if (args.length) throw new Error(usage());
     const backups = cmd === 'vm-backups';

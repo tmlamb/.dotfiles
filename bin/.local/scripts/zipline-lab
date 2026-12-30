@@ -1,0 +1,4 @@
+#!/usr/bin/bash
+set -euo pipefail
+lib=$(dirname "$(/usr/bin/realpath "$0")")/../lib/zipline/lab
+exec /usr/bin/python -IB "$lib/main.py" "$@"
