@@ -7,7 +7,7 @@ if (( $# > 1 )) || [[ $# == 1 && $1 != --portable && $1 != --host ]]; then
     exit 2
 fi
 mode=${1:-all}
-vm_runtime=$HOME/.local/state/sandbox/gondolin-0.15.0
+vm_runtime=$HOME/.local/state/sandbox/gondolin-$(jq -er .gondolin.version bin/.local/lib/zipline/runtime.json)
 umask 077
 log=$(mktemp)
 trap 'rm -f -- "$log"' EXIT
@@ -32,18 +32,26 @@ portable() (
     export HOME=$home GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
     unset TMUX TMUX_PANE XDG_CONFIG_HOME XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS SSH_AUTH_SOCK PI_CODING_AGENT_DIR
     unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
-    for file in install stowdirs bin/.local/scripts/{sandbox,zipline} "$lib"/*.sh tests/*.sh; do
+    for file in install stowdirs bin/.local/scripts/{sandbox,zipline} "$lib"/*.sh "$lib"/host/*.sh tests/*.sh; do
         bash -n "$file"
     done
     check 'Guest Zsh entry point' zsh -fn "$lib/profile/.zshrc"
     check 'Personal Powerlevel10k configuration' zsh -fn zsh/.p10k.zsh
     check 'Guest prompt' zsh -fn "$lib/profile/p10k.zsh"
-    check 'VM and profile scripts' shellcheck -s bash -x -P "$lib" "$lib"/{vm.sh,vm-install.sh,vm-paths.sh,vm-profile.sh,profile/build,profile/install,profile/pi,profile/node,profile/toolchain-env}
+    check 'VM and profile scripts' shellcheck -s bash -x -P "$lib" "$lib"/{vm.sh,vm-install.sh,vm-paths.sh,vm-profile.sh,host/check-checkout.sh,profile/build,profile/install,profile/pi,profile/node,profile/toolchain-env}
     # Check shared library variables in the complete Zipline entry point.
     check 'ShellCheck: Zipline and its libraries' shellcheck -s bash -ax -P "$lib" bin/.local/scripts/zipline
     check 'ShellCheck: sandbox and tests' shellcheck -s bash -x -P tests -P "$lib" \
         install stowdirs bin/.local/scripts/sandbox "$lib/sandbox-agent.sh" tests/*.sh
     check 'Doctor and updater fixtures' python3 -ISB tests/sandbox-doctor.py -v DoctorTest UpdaterTest
+    check 'Zipline types' pi/node_modules/.bin/tsc -p "$lib"
+    check 'Workspace, window, disk and controller contracts' node --test tests/zipline-{core,host}.mjs
+    for file in "$lib"/guest/*; do
+        case $file in
+            *.cjs) node --check "$file" ;;
+            *) shellcheck -s bash "$file" ;;
+        esac
+    done
     check 'Pi extension types' npm --offline --ignore-scripts --prefix pi run typecheck
     check 'Pi extension behavior' npm --offline --ignore-scripts --prefix pi test
     check 'VM Docker OCI trust defaults and opt-out' python3 -ISB tests/vm-docker.py

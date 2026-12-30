@@ -1,0 +1,10 @@
+{
+  "gondolin": {
+    "version": "0.15.0",
+    "imageBuild": "4f070f59-d228-53fd-bdcc-0ad0c8c9e7f9",
+    "manifestSha256": "7e4f6ec1e204a02a3784c9a3ae07125327227d8f5236fc003d6f7df445b41a8b"
+  },
+  "image": { "generation": 2, "baseGiB": 4, "workspaceGiB": 32 },
+  "guest": { "memoryGiB": 6, "cpus": 4, "pi": "1.12.0", "pnpm": "12.14.0" },
+  "service": { "memoryGiB": 8, "tasksMax": 512, "shutdownSeconds": 45 }
+}

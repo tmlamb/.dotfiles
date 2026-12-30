@@ -7,8 +7,8 @@ import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { connect } from 'node:net';
 import { once } from 'node:events';
-import { workspaceIngress } from '../bin/.local/lib/zipline/vm-ingress.mjs';
-import { listenNetwork } from '../bin/.local/lib/zipline/vm-network.mjs';
+import { workspaceIngress } from '../bin/.local/lib/zipline/vm-ingress.mts';
+import { listenNetwork } from '../bin/.local/lib/zipline/vm-control.mts';
 
 const [, , runtime, socket] = process.argv;
 const { IngressGateway } = await import(createRequire(`${runtime}/package.json`).resolve('@earendil-works/gondolin'));

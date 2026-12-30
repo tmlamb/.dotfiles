@@ -1,0 +1,8 @@
+set -e
+test -d "$1/.git" || exit 0
+cd "$1"
+if ! git config --local --get remote.origin.url >/dev/null; then
+  git remote add origin "$2"
+  git config --local "branch.$3.remote" origin
+  git config --local "branch.$3.merge" "refs/heads/$3"
+fi

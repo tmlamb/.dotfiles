@@ -5,6 +5,7 @@
 # No model calls or user sessions.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+zl=bin/.local/scripts/zipline
 source bin/.local/scripts/zipline
 source bin/.local/lib/zipline/vm-disks.sh
 unset TMUX TMUX_PANE ZIPLINE_SANDBOX ZIPLINE_SANDBOX_BACKEND ZIPLINE_SANDBOX_NETWORK
@@ -56,20 +57,20 @@ case ${1-} in
         lib=$fixture/lib/zipline
         if [[ $1 == --git ]]; then
             # Resolve working Neovim config from the real checkout, not the mock controller.
-            ln -sf "$PWD/bin/.local/lib/zipline/vm-profile.mjs" "$lib/vm-profile.mjs"
-            mv "$lib/vm-github.mjs" "$lib/policy.mjs"
-            cp tests/vm-github-fixture.mjs "$lib/vm-github.mjs"
-            mv "$lib/vm-desktop.mjs" "$lib/real-desktop.mjs"
-            cat >"$lib/vm-desktop.mjs" <<'JS'
+            ln -sf "$PWD/bin/.local/lib/zipline/vm-profile.mts" "$lib/vm-profile.mts"
+            mv "$lib/vm-github.mts" "$lib/policy.mts"
+            cp tests/vm-github-fixture.mjs "$lib/vm-github.mts"
+            mv "$lib/vm-desktop.mts" "$lib/real-desktop.mts"
+            cat >"$lib/vm-desktop.mts" <<'JS'
 import { writeFileSync } from 'node:fs';
-import * as desktop from './real-desktop.mjs';
+import * as desktop from './real-desktop.mts';
 const record = suffix => value => writeFileSync(`${process.argv[4]}.${suffix}`, value);
 export const browserHook = repos => desktop.browserHook(repos, record('opened'));
 export const clipboardHook = () => desktop.clipboardHook(() => true, record('copied'));
 JS
         else
-            mv "$lib/vm-pi.mjs" "$lib/real-pi.mjs"
-            cp tests/vm-pi-fixture.mjs "$lib/vm-pi.mjs"
+            mv "$lib/vm-pi.mts" "$lib/real-pi.mts"
+            cp tests/vm-pi-fixture.mjs "$lib/vm-pi.mts"
             fake=$fixture/lib/fake.sock
             node tests/vm-pi-server.mjs "$fake" &
             broker_pid=$!
@@ -83,10 +84,10 @@ JS
         ln -s "$PWD/bin/.local/scripts" "$config/bin/.local/scripts"
         lib=$config/bin/.local/lib/zipline
         # Redirect only the personal config reader, not the VM runtime home.
-        mv "$lib/vm-profile.mjs" "$lib/real-profile.mjs"
-        cat >"$lib/vm-profile.mjs" <<'JS'
-import { personalConfig as read } from './real-profile.mjs';
-export * from './real-profile.mjs';
+        mv "$lib/vm-profile.mts" "$lib/real-profile.mts"
+        cat >"$lib/vm-profile.mts" <<'JS'
+import { personalConfig as read } from './real-profile.mts';
+export * from './real-profile.mts';
 export const personalConfig = () => read(undefined, import.meta.dirname);
 JS
         git config --file "$lib/.gitconfig" user.name 'Fixture Author'
@@ -170,7 +171,7 @@ guest() {
     local id
     id=$(tmux show-environment -t lab ZIPLINE_VM_ID)
     XDG_CACHE_HOME=/run/user/$UID/zipline-vm \
-        "$HOME/.local/state/sandbox/gondolin-0.15.0/node_modules/.bin/gondolin" exec \
+        "$HOME/.local/state/sandbox/gondolin-$gondolin_version/node_modules/.bin/gondolin" exec \
         --sock "${id#*=}" --cwd "$tree" -- bash -ec "$1"
 }
 stopped() {
@@ -189,7 +190,8 @@ if [[ ${1-} == --context ]]; then
     jq -n --arg first "${tree%/*}" --arg second "$fixture/second" '
         {version:1,type:"context",name:"pair",branch:"topic",repos:([$first,$second] |
             map({repo_root:.,worktree_dir:(. + "/topic")}))}' >"$ctx/.zipline.json"
-    regenerate_context_files "$ctx"
+    initial_context=$(context_snapshot "$WORKSPACES" "$ctx")
+    save_context "$ctx" "$initial_context" "$initial_context"
     touch "$ctx/not-for-guest"
     tmux new-session -ds lab -x 130 -y 32 -c "$ctx" /usr/bin/sleep infinity
     tmux source-file tmux/.tmux.conf
@@ -253,14 +255,20 @@ if [[ ${1-} == --directory ]]; then
     exit 0
 fi
 if [[ ${1-} == --agent-off ]]; then
-    git clone --no-local "$tree" "$fixture/standalone"
-    tree=$fixture/standalone
+    git clone --no-local "$tree" "$fixture/lab"
+    tree=$fixture/lab
     policy=$(bash -p "$lib/vm-paths.sh" directory "$tree" off)
-    tmux new-session -ds lab -x 130 -y 32 -c "$tree" /usr/bin/sleep infinity
+    scope=$(bash -p "$lib/sandbox-agent.sh" --describe "$fixture" "$tree" '' directory "$policy")
+    vmkey=$(vm_key <<<"$scope")
+    tmux new-session -ds launcher -x 130 -y 32 -c "$tree" /usr/bin/sleep infinity
     tmux source-file tmux/.tmux.conf
-    tmux move-window -s lab:0 -t lab:1
-    setup_workspace_windows lab "$tree" '' directory "$policy"
-    vmkey=$(tmux show-options -qv -t lab @zipline-vm)
+    tmux new-window -dt launcher:2 "$PWD/$zl" --no-agent "$tree"
+    for _ in {1..300}; do
+        if [[ $(tmux show-options -qv -t lab @zipline-vm 2>/dev/null) == "$vmkey" &&
+              -z $(tmux show-options -qv -t lab @zipline-initializing) ]]; then break; fi
+        sleep .1
+    done
+    [[ $(tmux show-options -qv -t lab @zipline-vm) == "$vmkey" ]]
     wait_shell lab:2
     [[ $(tmux list-windows -t lab | wc -l) == 2 ]]
     # Gondolin can acknowledge a TCP handshake before denying the stream.
@@ -357,7 +365,6 @@ if [[ ${1-} == --delete ]]; then
 fi
 rows=$(render_workspaces)
 [[ $rows == '[session]'*$'\tvm\t'*$'\tlab\n[dir]'* && $rows != *'[VM]'* ]]
-zl=bin/.local/scripts/zipline
 [[ $($zl vm-list) == *"${vmkey:0:12} "*busy*current* ]]
 for op in vm-backup vm-reset; do
     if $zl "$op" "$vmkey" </dev/null 2>"$fixture/error"; then exit 1; fi
@@ -659,7 +666,7 @@ if [[ ${1-} == --faults ]]; then
     }
     launch_error 'workspace disk missing'
     [[ $($zl vm-list) == *"${vmkey:0:12} "*missing* ]]
-    truncate -s 34359738368 "$disk"
+    truncate -s "$workspace_bytes" "$disk"
     refuse 'invalid VM image'
     rm "$disk"
     # Exercise a real controller failure after the guest has started.
@@ -763,6 +770,12 @@ if [[ ${1-} == --profile ]]; then
     guest 'readlink /run/zipline-current | cmp - live'
     tmux kill-session -t picker
     rm "$config/nvim/.config/nvim/lua/incomplete.lua"
+    # Removing an entire managed file must not resurrect its boot contents.
+    mv "$config/personal/.config/personal/alias" "$fixture/removed-alias"
+    open_picker
+    guest 'timeout 8 sh -c "while test -s /opt/workspace/alias; do sleep .1; done"'
+    tmux kill-session -t picker
+    mv "$fixture/removed-alias" "$config/personal/.config/personal/alias"
     # Restore boot inputs, then retry. The software install must not change.
     git config --file "$lib/.gitconfig" user.name 'Fixture Author'
     git config --file "$lib/.gitconfig" pull.ff only
@@ -771,7 +784,7 @@ if [[ ${1-} == --profile ]]; then
     head -n -2 "$config/personal/.config/personal/alias" >"$fixture/alias"
     mv "$fixture/alias" "$config/personal/.config/personal/alias"
     open_picker
-    guest 'timeout 8 sh -c "while grep -q LIVE_PROBE /opt/workspace/alias; do sleep .1; done"'
+    guest 'timeout 8 sh -c "until test -s /opt/workspace/alias; do sleep .1; done"; ! grep -q LIVE_PROBE /opt/workspace/alias'
     [[ -z $(tmux show-options -qv -t lab @zipline-config-warning) ]]
     echo 'Live picker refresh, new shell and editor, read-only copies and failure warning passed.'
     tmux kill-server

@@ -1,48 +1,15 @@
 # shellcheck shell=bash
 # Host-only disk metadata. Never inspect the contents of a guest filesystem.
-# Bump this for incompatible guest changes, then run vm.sh install.
-generation=2
+# Shared with the controller, doctor, installer and offline management commands.
+manifest=${BASH_SOURCE[0]%/*}/runtime.json
+IFS=$'\t' read -r generation gondolin_version base_bytes workspace_bytes memory_gib cpu_count tasks_max shutdown_seconds < <(
+    jq -er '[.image.generation, .gondolin.version, (.image.baseGiB * 1073741824), (.image.workspaceGiB * 1073741824),
+        .service.memoryGiB, .guest.cpus, .service.tasksMax, .service.shutdownSeconds] | @tsv' "$manifest"
+) || die 'cannot read VM runtime configuration'
 
-vm_key() {
-    local hash
-    hash=$(jq -ceS '{root:(if .context == "" then .selected else .context end),worktrees,policy}' | sha256sum) || return 1
-    printf '%s\n' "${hash%% *}"
-}
+vm_key() { zipline_query key; }
 
-# Keep host checkout identities separate from the stable disk key. Replacing
-# a directory or switching branches must not silently open unrelated work.
-vm_sources() {
-    local scope=$1 tree identity ref url repo
-    jq -er 'if .kind == "directory" then .selected else (.context | select(length > 0)), .worktrees[] end' <<<"$scope" |
-    while IFS= read -r tree; do
-        identity=$(stat -c '%i:%w' -- "$tree") || return 1
-        ref=''
-        if [[ -e $tree/.git ]]; then
-            ref=$(zipline_git -C "$tree" symbolic-ref HEAD) || return 1
-        fi
-        # Only registered host worktrees can authorize GitHub access. Never
-        # use the guest's origin, URL rewrites, includes, or embedded secrets.
-        repo=''
-        if [[ $ref == refs/heads/* ]] && jq -e --arg tree "$tree" '.kind != "directory" and (.worktrees | index($tree) != null)' <<<"$scope" >/dev/null; then
-            url=$(zipline_git -C "$tree" config --local --no-includes --get-all remote.origin.url) || url=''
-            if [[ $url =~ ^(git@github\.com:|ssh://git@github\.com/|https://github\.com/)([a-zA-Z0-9_-]+/[a-zA-Z0-9_.-]+)$ ]]; then
-                repo=${BASH_REMATCH[2]%.git}
-            fi
-        fi
-        jq -cn --arg path "$tree" --arg identity "$identity" --arg branch "${ref#refs/heads/}" --arg repo "$repo" \
-            '{path:$path, identity:$identity, branch:($branch | if . == "" then null else . end), repo:$repo}'
-    done | jq -cs .
-}
-
-vm_generation() {
-    jq -ers 'if length == 1 then .[0].generation else null end
-        | select(type == "number" and . > 0 and . == floor)' "$1/root.ext4.origin.json" 2>/dev/null || printf 'unknown\n'
-}
-
-vm_label() {
-    jq -ers '.[0] | (if .context == "" then .selected else .context end)
-        | select(type == "string") | @json' "$1/root.ext4.origin.json" 2>/dev/null || printf 'unknown\n'
-}
+vm_label() { zipline_query label "$1"; }
 
 vm_state() {
     local loaded
@@ -77,19 +44,10 @@ vm_image_check() {
 # A scope with different membership must never inherit another scope's
 # grants or files. Don't let a fresh import look like existing work vanished.
 vm_confirm_fork() {
-    local scope=$1 key=$2 meta other answer found=false
-    for meta in "$root"/vms/*/root.ext4.origin.json; do
-        [[ -f $meta ]] || continue
-        other=${meta%/*}; other=${other##*/}
-        [[ $other != "$key" && $other =~ ^[0-9a-f]{64}$ ]] || continue
-        if jq -e --argjson new "$scope" '
-            def paths: [.selected, .context, .worktrees[]?] | map(select(type == "string" and length > 0));
-            paths as $old | any(($new | paths)[]; . as $path | $old | index($path) != null)' "$meta" >/dev/null; then
-            printf 'Zipline: related disk %s: %s\n' "${other:0:12}" "$(vm_label "${meta%/*}")" >&2
-            found=true
-        fi
-    done
-    [[ $found == true ]] || return 0
+    local related answer
+    related=$(zipline_query related "$root/vms" "$2" <<<"$1") || die 'cannot check related disks'
+    [[ -n $related ]] || return 0
+    printf '%s\n' "$related" >&2
     printf '%s\n' 'Different membership or scope creates an independent disk from host files.' \
         'Existing VM changes and grants will NOT transfer. See vm-list and vm-recover.' >&2
     [[ -t 0 && -t 2 ]] || die 'interactive confirmation required for a related workspace'
@@ -97,66 +55,17 @@ vm_confirm_fork() {
     [[ $answer == [yY] ]] || die 'cancelled; existing disks unchanged'
 }
 
-vm_list() {
-    local dir key version state status info
-    printf '%-12s  %-8s  %-10s  %-12s  %-16s  %7s  %s\n' ID STATE GENERATION "REQUIRED=$generation" DISK-MODIFIED SIZE 'WORKSPACE / IMPORTED BRANCHES'
-    for dir in "$root"/vms/*; do
-        key=${dir##*/}
-        [[ $key =~ ^[0-9a-f]{64}$ && ! -L $dir ]] || continue
-        if [[ ! -f $dir/root.ext4 ]]; then
-            if [[ -f $dir/root.ext4.origin.json ]]; then
-                printf '%-12s  missing   Metadata retained: %s. Check vm-backups.\n' "${key:0:12}" "$(vm_label "$dir")"
-            fi
-            continue
-        fi
-        version=$(vm_generation "$dir")
-        state=$(vm_state "$key" || printf unknown)
-        status=rebuild
-        if [[ $version == "$generation" ]]; then status=current; fi
-        info=$(jq -er '[.sources[]?.branch // empty] | unique | join(", ") | @json' "$dir/root.ext4.origin.json" 2>/dev/null || printf 'unknown')
-        printf '%-12s  %-8s  %-10s  %-12s  %-16s  %7s  %s  %s\n' "${key:0:12}" "$state" "$version" "$status" \
-            "$(date -r "$dir/root.ext4" '+%F %R')" "$(du -h "$dir/root.ext4" | cut -f1)" \
-            "$(vm_label "$dir")" "$info"
-    done
-}
+vm_list() { zipline_query list "$root/vms"; }
 
 # Hash only fixed filenames. Never use a manifest to choose files to read.
 vm_digest() (
-    cd "$1"
-    sha256sum root.ext4
-    if [[ -f root.ext4.origin.json ]]; then sha256sum root.ext4.origin.json; fi
+    cd "$1" || exit 1
+    local -a files=(root.ext4)
+    if [[ -f root.ext4.origin.json ]]; then files+=(root.ext4.origin.json); fi
+    exec sha256sum -- "${files[@]}"
 )
 
-vm_backup() (
-    local dir=$1 base=$root/vm-backups tmp
-    mkdir -p "$base"
-    [[ $(realpath "$base") == "$base" && -O $base ]] || die 'unsafe backup path'
-    tmp=$(mktemp -d "$base/${dir##*/}.XXXXXXXX.partial")
-    trap 'rm -rf -- "$tmp"' EXIT
-    # Use a private, unique directory. A failed copy must never authorize reset.
-    cp --reflink=auto --sparse=always -- "$dir/root.ext4" "$tmp/"
-    if [[ -f $dir/root.ext4.origin.json ]]; then cp -- "$dir/root.ext4.origin.json" "$tmp/"; fi
-    vm_digest "$dir" >"$tmp/SHA256SUMS"
-    vm_digest "$tmp" | cmp - "$tmp/SHA256SUMS" || die 'backup verification failed; original disk unchanged'
-    mv -T -- "$tmp" "${tmp%.partial}"
-    trap - EXIT
-    sync -f "$base"
-    printf 'Zipline: backup saved to %s\n' "${tmp%.partial}" >&2
-)
-
-vm_backups() {
-    local dir name key
-    printf '%-21s  %-16s  %-10s  %-10s  %s\n' BACKUP-ID CREATED GENERATION INTEGRITY WORKSPACE
-    for dir in "$root"/vm-backups/*; do
-        name=${dir##*/}
-        [[ $name =~ ^[0-9a-f]{64}\.[A-Za-z0-9]{8}$ && -f $dir/root.ext4 && ! -L $dir ]] || continue
-        key=${name%%.*}
-        local integrity=unsealed
-        if [[ -f $dir/SHA256SUMS ]]; then integrity=checksum; fi
-        printf '%-21s  %-16s  %-10s  %-10s  %s\n' "${key:0:12}.${name#*.}" "$(date -r "$dir" '+%F %R')" \
-            "$(vm_generation "$dir")" "$integrity" "$(vm_label "$dir")"
-    done
-}
+vm_backups() { zipline_query backups "$root/vm-backups"; }
 
 vm_saved() {
     local action=$1 id=${2-} selection dir key
@@ -164,14 +73,8 @@ vm_saved() {
         selection=$(vm_backups | fzf --header-lines=1 --prompt='Restore backup > ') || exit 1
         id=${selection%% *}
     fi
-    [[ $id =~ ^[0-9a-f]{12,64}\.[A-Za-z0-9]{8}$ ]] || die 'use a backup ID from zipline vm-backups'
-    local -a matches=("$root/vm-backups/${id%%.*}"*."${id#*.}")
-    [[ ${#matches[@]} == 1 && -d ${matches[0]} ]] || die 'unknown or ambiguous backup ID'
-    dir=${matches[0]}
+    dir=$(zipline_query resolve-disk "$root/vm-backups" "$id" backup) || return 1
     key=${dir##*/}; key=${key%%.*}
-    [[ $key =~ ^[0-9a-f]{64}$ && $(realpath "$dir") == "$dir" && -O $dir && -f $dir/root.ext4 &&
-        -f $dir/root.ext4.origin.json && ! -L $dir/root.ext4 && ! -L $dir/root.ext4.origin.json && ! -L $dir/SHA256SUMS ]] || die 'unsafe or incomplete backup'
-    [[ $(vm_key <"$dir/root.ext4.origin.json") == "$key" ]] || die 'backup workspace identity mismatch'
     if [[ $action == recover ]]; then
         vm_recover "$dir"
     else
@@ -180,41 +83,22 @@ vm_saved() {
 }
 
 vm_restore() (
-    local src=$1 dest=$2 tmp
-    [[ -f $src/SHA256SUMS ]] || die 'backup has no checksum; use vm-recover instead'
-    [[ $(vm_generation "$src") == "$generation" ]] || die 'incompatible generation; use vm-recover instead'
+    local src=$1 dest=$2 answer=''
     mkdir -p "$dest"
     vm_lock "$dest"
-    [[ ! -e $dest/root.ext4 && ! -e $dest/root.ext4.origin.json ]] || die 'restore never replaces an existing disk or metadata; back up and reset first'
-    tmp=$(mktemp -d "$dest/.restore.XXXXXXXX")
-    trap 'rm -rf -- "$tmp"' EXIT
-    cp --reflink=auto --sparse=always -- "$src/root.ext4" "$src/root.ext4.origin.json" "$tmp/"
-    vm_digest "$tmp" | cmp - "$src/SHA256SUMS" || die 'backup verification failed; nothing restored'
-    sync -f "$tmp"
-    # Use the same recoverable publish sequence as initial VM import. Never
-    # let permissions from a missing/replaced disk attach to a restored one.
-    rm -f -- "$dest/root.ext4.network.json" "$dest/root.ext4.refresh"
-    mv -T -- "$tmp/root.ext4" "$dest/root.ext4.initializing"
-    sync -f "$dest"
-    mv -T -- "$tmp/root.ext4.origin.json" "$dest/root.ext4.origin.json"
-    mv -T -- "$dest/root.ext4.initializing" "$dest/root.ext4"
-    sync -f "$dest"
+    if [[ ! -e $dest/root.ext4 && ! -e $dest/root.ext4.initializing && -e $dest/root.ext4.origin.json ]]; then
+        local key=${dest##*/}
+        [[ -f $dest/root.ext4.origin.json && -t 0 && -t 2 ]] || die 'metadata retained; interactive restore required'
+        printf 'Disk missing for %s. Archive retained metadata and restore %s?\n' "$(vm_label "$dest")" "${key:0:12}" >&2
+        read -rp "Type RESTORE ${key:0:12} to confirm: " answer || die 'cancelled'
+        [[ $answer == "RESTORE ${key:0:12}" ]] || die 'cancelled; metadata retained'
+    fi
+    zipline_query restore "$dest" "$src" "$answer" || exit 1
     printf 'Zipline: restored %s. Backup retained.\n' "$(vm_label "$dest")" >&2
 )
 
-vm_inventory() {
-    /usr/bin/python3 -ISB "$lib/vm-inventory.py" "$@"
-}
-
-# Only consider stopped disks. Recompute eligibility and compare inode/ctime
-# after obtaining the lock: the review may have been open for hours.
-vm_candidates() {
-    local row key
-    while IFS= read -r row; do
-        key=${row%%$'\t'*}
-        if [[ $(vm_state "$key") == stopped ]]; then printf '%s\n' "$row"; fi
-    done < <(vm_inventory "$root/vms")
-}
+# Eligibility and inode/ctime are checked again under the lock in vm_review.
+vm_candidates() { zipline_query review "$root/vms"; }
 
 vm_notice() (
     [[ -d $root/vms ]] || exit 0
@@ -255,7 +139,7 @@ vm_close_review() {
     [[ $(tmux display-message -pt "$session:" '#{session_id}:#{@zipline-vm}:#{@zipline-vm-owner}') == "$session:$key:$nonce" ]] || die 'VM owner changed'
     close_tmux_session "$session" || die 'cannot close session'
     printf 'Waiting for shutdown and Git snapshot...\n' >&2
-    for ((attempt=0; attempt<200; attempt++)); do
+    for ((attempt=0; attempt<(shutdown_seconds+5)*5; attempt++)); do
         if [[ $(vm_state "$key") == stopped ]]; then vm_reset "$dir"; return; fi
         sleep .2
     done
@@ -263,11 +147,12 @@ vm_close_review() {
 }
 
 vm_reset() {
-    local dir=$1 key=${1##*/} choice answer row
-    row=$(vm_inventory "$dir" single)
-    printf 'Last snapshot: %s\n' "$(cut -f4- <<<"$row")" >&2
+    local dir=$1 key=${1##*/} choice answer row token version label summary
+    row=$(zipline_query summary "$dir") || die 'cannot inspect disk'
+    IFS=$'\t' read -r token version label summary <<<"$row"
+    printf 'Last snapshot: %s\n' "$summary" >&2
     printf 'Guest-reported Git status vs cached remote refs only. Ignored files and other data not checked.\n' >&2
-    printf 'Workspace: %s (%s)\nDisk generation: %s; required: %s\n' "$(vm_label "$dir")" "${key:0:12}" "$(vm_generation "$dir")" "$generation" >&2
+    printf 'Workspace: %s (%s)\nDisk generation: %s; required: %s\n' "$label" "${key:0:12}" "$version" "$generation" >&2
     printf '%s\n' 'Deletion removes ALL guest-only commits, edits, untracked files, Pi history and Docker volumes.' \
         'The next launch imports the host checkout. Nothing is written back to the host.' >&2
     [[ -t 0 && -t 2 ]] || die "interactive confirmation required; run zipline vm-reset ${key:0:12} in a terminal"
@@ -279,10 +164,7 @@ vm_reset() {
     printf 'Type DELETE %s to confirm: ' "${key:0:12}" >&2
     IFS= read -r answer || die 'cancelled'
     [[ $answer == "DELETE ${key:0:12}" ]] || die 'cancelled; disk unchanged'
-    if [[ $choice == [Bb] ]]; then vm_backup "$dir"; fi
-    rm -- "$dir/root.ext4"
-    rm -f -- "$dir/root.ext4.origin.json" "$dir/root.ext4.network.json" "$dir/root.ext4.refresh"
-    rm -f -- "$root/vms/.review-notice"
+    zipline_query reset "$dir" "${choice,,}" "$token" || die 'cannot complete disk reset'
     printf 'Zipline: disk deleted. The next launch will create generation %s.\n' "$generation" >&2
 }
 
@@ -292,25 +174,13 @@ vm_manage() {
         selection=$(vm_list | fzf --header-lines=1 --prompt="VM $action > ") || exit 1
         id=${selection%% *}
     fi
-    [[ $id =~ ^[0-9a-f]{12,64}$ ]] || die 'use a disk ID from zipline vm-list'
-    local -a disks=("$root/vms/$id"*/root.ext4)
-    [[ ${#disks[@]} == 1 && -f ${disks[0]} ]] || die 'unknown or ambiguous VM disk ID'
-    local dir=${disks[0]%/*}
-    [[ ${dir##*/} =~ ^[0-9a-f]{64}$ ]] || die 'invalid disk path'
+    local dir
+    dir=$(zipline_query resolve-disk "$root/vms" "$id") || return 1
     vm_lock "$dir"
     [[ -f $dir/root.ext4 ]] || die 'disk no longer exists'
     case $action in
-        profile)
-            if [[ -f $dir/root.ext4.refresh ]]; then
-                rm -- "$dir/root.ext4.refresh"
-                printf 'Zipline: pending profile refresh cancelled.\n'
-                return 0
-            fi
-            [[ $(vm_generation "$dir") == "$generation" ]] || die 'profile requires a compatible disk'
-            [[ -s $runtime/profile-v$generation.tar.gz ]] || die 'run vm.sh build-profile first'
-            touch "$dir/root.ext4.refresh"
-            printf 'Zipline: will refresh the managed guest profile offline at next launch.\n' ;;
-        backup) vm_backup "$dir" ;;
+        profile) zipline_query profile "$dir" "$runtime/profile-v$generation.tar.gz" ;;
+        backup) zipline_query backup "$dir" ;;
         recover) vm_recover "$dir" ;;
         reset) vm_reset "$dir" ;;
     esac

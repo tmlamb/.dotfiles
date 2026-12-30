@@ -1,88 +1,10 @@
-#!/usr/bin/env bash
-set -uo pipefail
-
-# Resolve the actual script location even when installed with Stow.
+#!/usr/bin/bash -p
+# Stow installs this entry point as a symlink. Keep the sourceable host API
+# for shell fixtures; normal invocations always use the managed Node runtime.
 lib=$(dirname "$(realpath "${BASH_SOURCE[0]}")")/../lib/zipline
-# Keep imports explicit so ShellCheck can follow shared variables across modules.
-source "$lib/core.sh" || exit 1
-source "$lib/ui.sh" || exit 1
-source "$lib/git.sh" || exit 1
-source "$lib/github.sh" || exit 1
-source "$lib/workspace.sh" || exit 1
-source "$lib/vm-menu.sh" || exit 1
-source "$lib/worktree.sh" || exit 1
-source "$lib/context.sh" || exit 1
-source "$lib/sync.sh" || exit 1
-source "$lib/tmux.sh" || exit 1
-
-usage() {
-    printf '%s\n' \
-        'Usage: zipline [directory | command]' \
-        '  (no arguments)   Pick a workspace (Ctrl-N clone, Ctrl-G new context)' \
-        '                   Ctrl-E on a VM: blocked requests and live network permissions' \
-        '                   Ctrl-E also edits the current context when available' \
-        '  clone            Clone a repository and open its default worktree' \
-        '  worktree         Select or add a worktree for the current or a chosen repo' \
-        '  context          Manage a related context or create a new one' \
-        '  context new      Choose repositories and one shared branch' \
-        '  context list     List context directories' \
-        '  context add      Add one or more repositories to a context' \
-        '  context remove   Remove a repository from a context' \
-        '  context archive  Hide a context directory from the workspace picker' \
-        '  context restore  Show an archived context directory again' \
-        '  context delete   Delete a context and safely remove its worktrees' \
-        '  sync             Fetch and safely fast-forward the current worktree or context' \
-        '  vm-profile [ID]  Schedule or cancel an offline profile refresh for a stopped VM' \
-        '  vm-list          List workspace disks and image compatibility' \
-        '  vm-backup [ID]   Back up a stopped workspace VM disk' \
-        '  vm-backups       List saved VM backups' \
-        '  vm-restore [ID]  Restore a backup without replacing a workspace disk' \
-        '  vm-recover ID    Export files from a stopped disk or backup to stdout (redirect to a file)' \
-        '  vm-reset [ID]    Confirm deletion of a stopped disk; rebuild on next launch' \
-        '  vm-export NAME   Stream a running workspace VM archive to stdout (redirect to a file)' \
-        '  help             Show this help' \
-        'Use ./name for a directory named like a command.'
-}
-
-main() {
-    local cmd=${1:-}
-    case $cmd in
-        vm-list|vm-backups|vm-backup|vm-restore|vm-recover|vm-reset|vm-export|vm-profile)
-            if (( $# > 2 )) || [[ $cmd == @(vm-list|vm-backups) && $# != 1 || $cmd == @(vm-export|vm-recover) && $# != 2 ]]; then
-                usage >&2; exit 1
-            fi
-            exec /usr/bin/bash -p "$lib/vm.sh" "${cmd#vm-}" "${@:2}" ;;
-    esac
-    if (( $# > 2 )) || [[ $# == 2 && "$cmd" != context ]]; then
-        usage >&2
-        exit 1
-    fi
-    case "$cmd" in
-        help|-h|--help) usage; return ;;
-        -*) die "unknown option: $cmd" ;;
-    esac
-    if [[ -z $cmd ]]; then load_config picker; else load_config; fi
-    require_command jq
-    if [[ "$cmd" == context && ${2:-} == list ]]; then
-        list_contexts
-        return
-    fi
-    require_command git
-    require_command tmux
-    if [[ "$cmd" == sync ]]; then
-        sync_current
-        return
-    fi
-    require_command fzf
-    case "$cmd" in
-        '') pick_workspace ;;
-        clone) create_repo_flow ;;
-        worktree) open_worktree ;;
-        context) context_command "${2:-}" ;;
-        *) handle_selected_dir "$cmd" ;;
-    esac
-}
-
-if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
-    main "$@"
+if [[ ${BASH_SOURCE[0]} != "$0" ]]; then
+    source "$lib/host.sh"
+else
+    unset NODE_OPTIONS NODE_PATH NODE_COMPILE_CACHE NODE_EXTRA_CA_CERTS
+    exec "$HOME/.local/bin/node" "$lib/cli.mts" "$@"
 fi

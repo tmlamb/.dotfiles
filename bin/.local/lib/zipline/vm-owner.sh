@@ -1,4 +1,8 @@
 # shellcheck shell=bash
+# The controller has a bounded shutdown budget inside the supervisor's deadline.
+service_options=(-p KillMode=mixed -p "TimeoutStopSec=${shutdown_seconds}s" -p NoNewPrivileges=yes
+    -p UMask=0077 -p "MemoryMax=${memory_gib}G" -p "CPUQuota=$((cpu_count * 100))%" -p "TasksMax=$tasks_max" -p ProtectSystem=strict)
+
 # The systemd service owns the VMM. The tmux session owns the service.
 # Pin a launch nonce as a restarted tmux server can reuse both socket and ID.
 owner_alive() {
@@ -24,10 +28,15 @@ mark_owner() {
 supervise() {
     local server=$1 session=$2 key=$3 nonce=$4 controller watcher first status=0
     shift 4
-    local expected_scope=${4-} pinned=''
+    local expected_scope='' pinned=''
+    if [[ $key =~ ^[0-9a-f]{64}$ ]]; then
+        expected_scope=${1:?missing owner scope}
+        shift
+        set -- workspace "$@" --socket "$server" --session "$session" --scope "$expected_scope"
+    fi
     owner_alive || die 'VM owner session disappeared before boot'
     env -i HOME="$HOME" PATH=/usr/bin XDG_RUNTIME_DIR="/run/user/$UID" XDG_CACHE_HOME="$cache" \
-        WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-}" ZIPLINE_OWNER="$nonce" TMPDIR="$cache" NOTIFY_SOCKET="${NOTIFY_SOCKET:-}" "$node" "$lib/vm.mjs" "$runtime" "$generation" "$@" &
+        ZIPLINE_TRACE="${ZIPLINE_TRACE:-0}" WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-}" ZIPLINE_OWNER="$nonce" TMPDIR="$cache" NOTIFY_SOCKET="${NOTIFY_SOCKET:-}" "$node" "$lib/vm.mts" "$@" &
     controller=$!
     (while sleep 1 && owner_alive; do :; done) &
     watcher=$!
@@ -39,7 +48,7 @@ supervise() {
     fi
     # Bound graceful Docker shutdown. systemd reaps the remaining cgroup.
     kill -TERM "$controller" 2>/dev/null || :
-    sleep 26 &
+    sleep "$((shutdown_seconds - 5))" &
     local deadline=$!
     wait -n -p first "$controller" "$deadline" || :
     kill "$deadline" 2>/dev/null || :
@@ -62,8 +71,7 @@ vm_task() (
     trap 'if owner_alive; then tmux -S "$server" kill-session -t "$session" 2>/dev/null || :; fi' EXIT
     tmux -S "$server" set-option -t "$session" @zipline-initializing 1 \; set-option -t "$session" default-command '/usr/bin/false'
     systemd-run --user --quiet --pipe --wait --collect --expand-environment=no --unit="zipline-vm-$key" --setenv="HOME=$HOME" \
-        -p KillMode=mixed -p TimeoutStopSec=35s -p NoNewPrivileges=yes -p UMask=0077 -p MemoryMax=8G \
-        -p CPUQuota=400% -p TasksMax=512 -p ProtectSystem=strict -p "ReadWritePaths=$writable $cache" \
+        "${service_options[@]}" -p "ReadWritePaths=$writable $cache" \
         -p RuntimeMaxSec=30min "${net[@]}" /usr/bin/bash -p "$lib/vm.sh" supervise \
-        "$server" "$session" "$key" "$nonce" "$@" </dev/null
+        "$server" "$session" "$key" "$nonce" "$task" "$@" </dev/null
 )

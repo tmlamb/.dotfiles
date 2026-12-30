@@ -1,0 +1,22 @@
+set -e
+cd /run
+base=/opt/workspace/defaults
+test -d "$base"
+previous=$(readlink zipline-current)
+stage=$(mktemp -d /run/zipline-live.XXXXXXXX)
+cleanup() {
+  umount -l "$stage" 2>/dev/null || :
+  rm -rf -- "$stage" "$stage.link" /run/zipline-config
+}
+trap cleanup EXIT
+cd "$stage"
+cp -R "$base"/. .
+apply_config
+mount --bind "$stage" "$stage"
+mount -o remount,bind,ro "$stage" "$stage"
+ln -s "$stage" "$stage.link"
+mv -Tf "$stage.link" /run/zipline-current
+trap - EXIT
+if [[ $previous =~ ^/run/zipline-live[.][a-zA-Z0-9]{8}$ ]]; then
+  umount -l "$previous" && rm -rf -- "$previous" || :
+fi

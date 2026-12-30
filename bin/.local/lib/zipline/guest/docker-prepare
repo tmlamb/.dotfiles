@@ -1,0 +1,4 @@
+test -s /run/gondolin/ca-certificates.crt && test -x /usr/bin/runc && test -x /usr/bin/python3 || exit 1
+mkdir -p /run/zipline-docker
+cat >/run/zipline-docker/runc
+chmod 755 /run/zipline-docker/runc

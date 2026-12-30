@@ -18,7 +18,7 @@ async function githubToken() {
 // optional capabilities, a flush packet, then pack data. Reject other forms
 // rather than guessing. Force and ordinary updates look identical here;
 // GitHub rulesets must enforce fast-forwards, reviews and protected branches.
-export function allowedUpdate(body, branch) {
+export function allowedUpdate(body: Buffer, branch: string) {
   const prefix = body.subarray(0, 4).toString('latin1');
   if (!/^[0-9a-fA-F]{4}$/.test(prefix)) return false;
   const end = parseInt(prefix, 16);
@@ -29,8 +29,9 @@ export function allowedUpdate(body, branch) {
   return Buffer.from(update[2], 'latin1').equals(Buffer.from(`refs/heads/${branch}`));
 }
 
-export function githubHooks(grants, { token = githubToken, send = fetch } = {}) {
-  const routes = new Map();
+interface Route { method: 'GET' | 'POST'; service: string; branch: string; grant: string }
+export function githubHooks(grants: { repo: string; branch: string | null }[], { token = githubToken, send = fetch } = {}) {
+  const routes = new Map<string, Route>();
   for (const { repo, branch } of grants) {
     if (!/^[\w-]+\/[\w.-]+$/.test(repo) || /^\.+$/.test(repo.split('/')[1]) || !branch) {
       throw new Error('Invalid GitHub workspace grant');
@@ -42,13 +43,13 @@ export function githubHooks(grants, { token = githubToken, send = fetch } = {}) 
       routes.set(`${base}/${service}`, { method: 'POST', service, branch, grant });
     }
   }
-  return { grantFor: url => routes.get(url)?.grant, async onRequest(request) {
+  return { grantFor: (url: string) => routes.get(url)?.grant, async onRequest(request: Request) {
     const route = routes.get(request.url);
     if (!route) return; // Ordinary mediated web traffic gets no credentials.
     const { method, service, branch } = route;
-    const denied = message => new Response(`Zipline: ${message}\n`, { status: 403 });
+    const denied = (message: string) => new Response(`Zipline: ${message}\n`, { status: 403 });
     if (request.method !== method) return denied('unsupported Git request');
-    const headers = { 'user-agent': 'git/zipline', 'accept-encoding': 'identity' };
+    const headers: Record<string, string> = { 'user-agent': 'git/zipline', 'accept-encoding': 'identity' };
     const encoding = request.headers.get('content-encoding');
     if (encoding) {
       if (service !== 'git-upload-pack' || method !== 'POST' || encoding !== 'gzip') return denied('unsupported Git encoding');

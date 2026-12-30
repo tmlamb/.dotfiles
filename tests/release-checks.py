@@ -66,13 +66,14 @@ def static(root):
     updater = 'bin/.local/scripts/pi-update'
     files = git('ls-files', '-z', '--', 'bin/.local/lib', 'pi-broker/.local/lib',
                 'pi/.pi/agent/extensions', updater).decode().split('\0')
-    selected = [name for name in files if name.endswith(('.py', '.js', '.mjs', '.ts')) or name == updater]
+    selected = [name for name in files if name.endswith(('.py', '.js', '.mjs', '.cjs', '.ts', '.mts')) or name == updater]
     required = {updater, 'pi/.pi/agent/extensions/zipline.ts', 'bin/.local/lib/sandbox/doctor.py'}
     if not required.issubset(selected):
         raise ValueError('missing indexed updater, Zipline extension or doctor helper')
     for name in selected:
-        # Give the extensionless updater a language suffix in the private copy.
-        dest = sources / (name + '.py' if name == updater else name)
+        # Use language suffixes recognized by all supported Semgrep versions.
+        suffix = '.py' if name == updater else '.ts' if name.endswith('.mts') else '.js' if name.endswith('.cjs') else ''
+        dest = sources / (name + suffix)
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(git('cat-file', 'blob', ':' + name))
     control = root / 'control'

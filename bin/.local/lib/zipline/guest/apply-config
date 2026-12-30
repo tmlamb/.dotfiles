@@ -1,0 +1,16 @@
+# Rebuild managed preferences from a complete snapshot. Keep the bundle's
+# parser link and lock file, but never inherit deleted personal Lua modules.
+rm -rf nvim/lua nvim/lsp
+cp -R /run/zipline-config/. .
+rm -rf /run/zipline-config
+for file in .zshrc zshrc alias p10k.zsh host-p10k.zsh; do zsh -nf "$file"; done
+git config --file gitconfig --no-includes --list >/dev/null
+# A machine with an older offline bundle must still have functional Git.
+if [[ ! -x /usr/bin/delta ]]; then
+  for key in core.pager interactive.diffFilter; do
+    if git config --file gitconfig --get "$key" >/dev/null; then git config --file gitconfig --unset "$key"; fi
+  done
+fi
+printf '%s\n' 'for _,f in ipairs(vim.fn.glob("nvim/**/*.lua", false, true)) do assert(loadfile(f)) end' >check.lua
+nvim --headless -u NONE -i NONE -l check.lua
+rm check.lua

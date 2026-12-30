@@ -18,7 +18,7 @@ const preferences = new Map([
   ['delta.navigate', boolean], ['delta.dark', boolean],
 ]);
 
-export function gitPreferences(home) {
+export function gitPreferences(home: string) {
   const file = resolve(home, '.gitconfig');
   if (!lstatSync(file, { throwIfNoEntry: false })) return '';
   const source = realpathSync(file);
@@ -31,7 +31,7 @@ export function gitPreferences(home) {
   });
   if (result.status === 1) return ''; // No matching keys.
   if (result.status !== 0) throw new Error('Cannot parse host Git preferences');
-  const selected = new Map();
+  const selected = new Map<string, string>();
   for (const entry of result.stdout.split('\0')) {
     if (!entry) continue;
     const [key, value = 'true', ...extra] = entry.split('\n');
@@ -59,9 +59,9 @@ export function gitPreferences(home) {
   return config;
 }
 
-export function personalConfig(repo = resolve(import.meta.dirname, '../../../..'), home = process.env.HOME) {
-  const files = { gitconfig: gitPreferences(home) };
-  function include(source, name) {
+export function personalConfig(repo = resolve(import.meta.dirname, '../../../..'), home = process.env.HOME!) {
+  const files: Record<string, string> = { gitconfig: gitPreferences(home), alias: '', zshrc: '', 'nvim/init.lua': '' };
+  function include(source: string, name: string) {
     const file = resolve(repo, source);
     const stat = lstatSync(file, { throwIfNoEntry: false });
     if (!stat?.isFile() || realpathSync(file) !== file) return;
@@ -77,7 +77,7 @@ export function personalConfig(repo = resolve(import.meta.dirname, '../../../..'
   include(resolve(home, '.p10k.zsh'), 'host-p10k.zsh');
   const nvim = 'nvim/.config/nvim';
   include(`${nvim}/init.lua`, 'nvim/init.lua');
-  function lua(dir) {
+  function lua(dir: string) {
     const path = resolve(repo, nvim, dir);
     if (!lstatSync(path, { throwIfNoEntry: false })?.isDirectory() || realpathSync(path) !== path) return;
     for (const entry of readdirSync(path, { withFileTypes: true })) {
@@ -98,61 +98,16 @@ export function personalConfig(repo = resolve(import.meta.dirname, '../../../..'
 
 // Guest only. Replace the managed Lua tree as a unit so removed modules don't
 // linger. Keep native parsers, plugin sources and their lockfile together.
-export const stageConfig = `
-const fs = require('node:fs');
-const path = require('node:path');
-const files = JSON.parse(fs.readFileSync(0, 'utf8'));
-const root = '/run/zipline-config';
-fs.rmSync(root, { recursive: true, force: true });
-fs.mkdirSync(root);
-for (const [name, text] of Object.entries(files)) {
-  const file = path.join(root, name);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, text);
-}
-`;
+export const stageConfig = readFileSync(new URL('./guest/stage-config.cjs', import.meta.url), 'utf8');
 
 // Shared by boot and live refresh. Check syntax, not plugin behavior. Keep
 // validation non-interactive and never execute the incoming configuration.
-export const applyConfig = String.raw`
-  if [[ -f /run/zipline-config/nvim/init.lua ]]; then rm -rf nvim/lua nvim/lsp; fi
-  cp -R /run/zipline-config/. .
-  rm -rf /run/zipline-config
-  for file in .zshrc zshrc alias p10k.zsh host-p10k.zsh; do zsh -nf "$file"; done
-  git config --file gitconfig --no-includes --list >/dev/null
-  # A machine with an older offline bundle must still have functional Git.
-  if [[ ! -x /usr/bin/delta ]]; then
-    for key in core.pager interactive.diffFilter; do
-      if git config --file gitconfig --get "$key" >/dev/null; then git config --file gitconfig --unset "$key"; fi
-    done
-  fi
-  printf '%s\n' 'for _,f in ipairs(vim.fn.glob("nvim/**/*.lua", false, true)) do assert(loadfile(f)) end' >check.lua
-  nvim --headless -u NONE -i NONE -l check.lua
-  rm check.lua
-`;
+const applyConfig = readFileSync(new URL('./guest/apply-config', import.meta.url), 'utf8');
 
 // The boot profile stays mounted read-only. Only swap the lightweight
 // configuration under /run, never the software or a running application's state.
-export const activateConfig = `
-  cd /run
-  base=/opt/workspace/defaults
-  test -d "$base"
-  previous=$(readlink zipline-current)
-  stage=$(mktemp -d /run/zipline-live.XXXXXXXX)
-  cleanup() {
-    umount -l "$stage" 2>/dev/null || :
-    rm -rf -- "$stage" "$stage.link" /run/zipline-config
-  }
-  trap cleanup EXIT
-  cd "$stage"
-  cp -R "$base"/. .
-  ${applyConfig}
-  mount --bind "$stage" "$stage"
-  mount -o remount,bind,ro "$stage" "$stage"
-  ln -s "$stage" "$stage.link"
-  mv -Tf "$stage.link" /run/zipline-current
-  trap - EXIT
-  if [[ $previous =~ ^/run/zipline-live[.][a-zA-Z0-9]{8}$ ]]; then
-    umount -l "$previous" && rm -rf -- "$previous" || :
-  fi
-`;
+export function configScript(name: 'activate-config' | 'refresh-config' | 'install-software') {
+  const script = readFileSync(new URL(`./guest/${name}`, import.meta.url), 'utf8');
+  return `apply_config() {\n${applyConfig}\n}\n${script}`;
+}
+export const activateConfig = configScript('activate-config');

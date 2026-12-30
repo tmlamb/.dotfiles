@@ -22,40 +22,19 @@ worktree_in_use() {
     return 1
 }
 
-git_operation_clear() {
-    local git_dir marker
-    git_dir=$(zipline_git -C "$1" rev-parse --absolute-git-dir) || return 1
-    for marker in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD REBASE_HEAD BISECT_START rebase-merge rebase-apply sequencer; do
-        [[ -e "$git_dir/$marker" ]] && return 1
-    done
-    return 0
-}
-
 fast_forward_worktree() {
-    local dir="$1" upstream="${2:-}" status
+    local dir=$1 upstream
     if worktree_in_use "$dir"; then
         printf 'Fetch only: %s is in use by tmux.\n' "$dir" >&2
         return 0
     fi
-    zipline_git -C "$dir" symbolic-ref -q HEAD >/dev/null || return 0
-    if [[ -z "$upstream" ]]; then
-        upstream=$(zipline_git -C "$dir" rev-parse --symbolic-full-name '@{upstream}' 2>/dev/null) || return 0
-    fi
-    [[ "$upstream" == refs/remotes/origin/* ]] || return 0
-    zipline_git -C "$dir" show-ref --verify --quiet "$upstream" || return 0
-    zipline_git -C "$dir" merge-base --is-ancestor "$upstream" HEAD && return 0
+    upstream=$(git_task fast-forward "$dir" "${2:-}") || return 0
+    merge_if_idle "$dir" "$upstream"
+}
 
-    git_operation_clear "$dir" || return 0
-    status=$(zipline_git -C "$dir" status --porcelain --untracked-files=normal --ignore-submodules=none) || return 0
-    if [[ -n "$status" ]]; then
-        printf 'Fetch only: %s has local changes.\n' "$dir" >&2
-        return 0
-    fi
-
-    if ! zipline_git -C "$dir" merge-base --is-ancestor HEAD "$upstream"; then
-        printf 'Warning: %s diverged from %s; keeping local commits.\n' "$dir" "$upstream" >&2
-        return 0
-    fi
+merge_if_idle() {
+    local dir=$1 upstream=$2
+    [[ $upstream == refs/remotes/origin/* ]] || return 0
     # Status may be slow on a large checkout. A user could have opened a
     # workspace while it was running.
     if worktree_in_use "$dir"; then
@@ -67,20 +46,11 @@ fast_forward_worktree() {
 }
 
 sync_worktree() {
-    local dir branch=${2:-}
-    dir=$(zipline_git -C "$1" rev-parse --show-toplevel 2>/dev/null) || return 0
-    # Never update a parent repository for a stale context entry or an arbitrary subdirectory.
-    [[ "$dir" -ef "$1" ]] || return 0
-    if fetch_origin "$dir"; then
-        if [[ -n "$branch" && "$(branch_for_worktree "$dir")" != "$branch" ]]; then
-            printf 'Fetch only: %s is not on the context branch %s.\n' "$dir" "$branch" >&2
-            return 0
-        fi
-        fast_forward_worktree "$dir" "${branch:+refs/remotes/origin/$branch}"
-    else
-        printf 'Warning: failed to fetch origin for %s; keeping local state.\n' "$dir" >&2
-        return 1
-    fi
+    local dir upstream active=idle
+    dir=$(realpath -e -- "$1") || return 1
+    if worktree_in_use "$dir"; then active=busy; fi
+    upstream=$(git_task sync "$dir" "${2:-}" "$active") || return 1
+    merge_if_idle "$dir" "$upstream"
 }
 
 sync_context() {

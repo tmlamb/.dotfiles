@@ -1,0 +1,32 @@
+set -e
+mkdir -p /opt
+cd /opt
+previous=$(readlink /opt/workspace || :)
+if [[ -e workspace || -L workspace ]]; then
+  [[ $previous =~ ^/opt/zipline-profile[.][a-zA-Z0-9]{8}$ && -f workspace/version ]] || {
+    echo 'Unmanaged /opt/workspace' >&2; exit 1; }
+fi
+stage=$(mktemp -d /opt/zipline-profile.XXXXXXXX)
+trap 'rm -rf -- "$stage" /run/zipline-config' EXIT
+cd "$stage"
+tar -xzf -
+bash install
+touch host-p10k.zsh gitconfig
+if [[ -n $2 ]]; then
+  apply_config
+fi
+mkdir config.baseline
+ln -s config.baseline defaults
+echo "$1" >software.digest
+echo "$2" >defaults/config.digest
+mv nvim/parser parsers
+ln -s /opt/workspace/parsers nvim/parser
+for file in .zshrc zshrc alias p10k.zsh host-p10k.zsh gitconfig nvim; do
+  mv "$file" defaults/
+  ln -s "/run/zipline-current/$file" "$file"
+done
+rm -rf apk
+ln -s "$stage" "$stage.link"
+mv -Tf "$stage.link" /opt/workspace
+trap - EXIT
+if [[ -n $previous ]]; then rm -rf -- "$previous"; fi

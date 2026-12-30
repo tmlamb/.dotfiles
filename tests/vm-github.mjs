@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { allowedUpdate, githubHooks } from '../bin/.local/lib/zipline/vm-github.mjs';
+import { allowedUpdate, githubHooks } from '../bin/.local/lib/zipline/vm-github.mts';
 
 const branch = 'release/one';
 const grants = [{ repo: 'fixture/private', branch }];

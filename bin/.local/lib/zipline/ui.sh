@@ -29,7 +29,7 @@ launch_fzf() {
     if [[ ${launch_picker:-} == picker ]]; then
         # shellcheck disable=SC2016
         options=(--ansi --with-shell='bash -c' --footer="$(workspace_footer dir)"
-            --bind='btab:transform-footer:source "$ZIPLINE_SCRIPT"; workspace_footer dir cycle')
+            --bind='btab:transform-footer:source "$ZIPLINE_PICKER"; workspace_footer dir cycle')
     fi
     fzf "${options[@]}" "$@"
 }

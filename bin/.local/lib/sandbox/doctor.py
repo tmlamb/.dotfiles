@@ -143,15 +143,9 @@ def systemd_checks(report):
 def installation(report, home):
     packages = {
         'bin': ['.local/scripts/sandbox', '.local/scripts/zipline', '.local/lib/sandbox/doctor.py',
-                '.local/lib/zipline/status.py', '.local/lib/zipline/vm.mjs',
-                '.local/lib/zipline/vm-inventory.py', '.local/lib/zipline/vm-docker-runc.py']
-               + ['.local/lib/zipline/vm-' + name + '.mjs' for name in
-                  ('github', 'ingress', 'network', 'pi', 'profile', 'usage')]
-               + ['.local/lib/zipline/profile/' + name for name in
-                  ('.zshrc', 'build', 'install', 'node', 'node.versions', 'p10k.zsh', 'parsers.lua', 'pi', 'plugins', 'toolchain-env')]
-               + ['.local/lib/zipline/' + name + '.sh' for name in
-                  ('context', 'core', 'git', 'github', 'sandbox-agent', 'sync', 'tmux', 'ui', 'workspace', 'worktree',
-                   'vm', 'vm-build', 'vm-paths', 'vm-disks', 'vm-menu', 'vm-owner', 'vm-install', 'vm-profile')],
+                '.local/lib/zipline/runtime.json', '.local/lib/zipline/usage.txt', '.local/lib/zipline/cli.mts']
+               + [str(file.relative_to(REPO / 'bin')) for pattern in ('*.sh', '*.py', '*.mts', 'host/*', 'shared/*.mts', 'storage/*.mts', 'guest/*', 'profile/*')
+                  for file in (REPO / 'bin/.local/lib/zipline').glob(pattern) if file.is_file()],
         'pi-broker': ['.local/lib/pi-broker/' + name for name in ('extension.ts', 'main.mjs', 'broker.mjs', 'server.mjs')]
                      + ['.config/systemd/user/pi-broker.socket', '.config/systemd/user/pi-broker.service'],
         'tmux': ['.tmux.conf'], 'zsh': ['.zshrc'], 'nvim': ['.config/nvim/init.lua', '.config/nvim/parsers.txt'],
@@ -230,10 +224,13 @@ def runtimes(report, home):
     npm = home / '.local/lib/node_modules/npm/bin/npm-cli.js'
     report.check(node.resolve() == node and executable(node) and npm.resolve() == npm and npm.is_file(),
                  'Managed Node and npm', 'restore the Node distribution under ~/.local')
-    runtime = home / '.local/state/sandbox/gondolin-0.15.0'
-    ready = runtime / 'ready-v2.ext4'
+    config = json.loads(read_file(REPO / 'bin/.local/lib/zipline/runtime.json'))
+    runtime = home / '.local/state/sandbox' / ('gondolin-' + config['gondolin']['version'])
+    generation = config['image']['generation']
+    ready = runtime / f'ready-v{generation}.ext4'
     report.check(runtime.resolve() == runtime and ready.is_file() and not ready.is_symlink()
-                 and ready.stat().st_size == 32 << 30 and (runtime / 'profile-v2.tar.gz').is_file()
+                 and ready.stat().st_size == config['image']['workspaceGiB'] << 30
+                 and (runtime / f'profile-v{generation}.tar.gz').is_file()
                  and (runtime / 'node_modules/.bin/gondolin').is_file() and (runtime / 'image/manifest.json').is_file(),
                  'Gondolin runtime and prepared template', 'run bash bin/.local/lib/zipline/vm.sh install from the dotfiles repo')
 

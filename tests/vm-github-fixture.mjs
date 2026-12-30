@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { dirname } from 'node:path';
-import { githubHooks as hooks } from './policy.mjs';
+import { githubHooks as hooks } from './policy.mts';
 
 export function githubHooks(grants) {
   assert.equal(grants.length, 1);

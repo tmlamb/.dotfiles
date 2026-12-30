@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { gitPreferences } from '../bin/.local/lib/zipline/vm-profile.mjs';
+import { gitPreferences } from '../bin/.local/lib/zipline/vm-profile.mts';
 
 function fixture(t) {
   const home = mkdtempSync(join(tmpdir(), 'vm-config.'));

@@ -25,7 +25,20 @@ wait_for() {
 literal='picker-literal $(printf expanded); $HOME'
 mkdir -p "$fixture/config/zipline" "$fixture/roots/$literal" \
     "$fixture/roots/"$'bad\nextra-row' "$fixture/roots/"$'bad\tfield' "$fixture/roots/"$'bad\e[31m'
-rows=$(ZIPLINE_ROOTS=("$fixture/roots"); list_workspaces)
+# A private sibling under HOME must not discard all directory rows. Also
+# exercise the same directory as an unreadable configured root.
+private="$fixture/roots/private"
+mkdir -m 000 "$private"
+rows=$(ZIPLINE_ROOTS=("$fixture/roots" "$private"); list_workspaces)
+if [[ ! -x $private ]]; then [[ $rows != *"$private"* ]]; fi
+chmod 700 "$private"
+(
+    vm_refresh_profiles() { :; }
+    zipline_query() { return 1; }
+    fzf() { touch "$fixture/fzf-called"; }
+    if pick_workspace; then exit 1; fi
+    [[ ! -e $fixture/fzf-called ]]
+)
 [[ $rows == *"$literal"* && $rows != *bad* && $rows != *extra-row* ]]
 # shellcheck disable=SC2016
 printf '%s\n' 'ZIPLINE_ROOTS=("$XDG_CONFIG_HOME/../roots")' 'ZIPLINE_SANDBOX=false' \
@@ -134,7 +147,9 @@ picker_screen 'directory name [new]:' '🟢 Sandbox'
 tmux send-keys -t "$picker" Enter
 picker_screen 'tab: select' '🟢 Sandbox'
 tmux send-keys -t "$picker" new
+# reload-sync can still be reading when the query first appears.
 picker_screen 'repos> new' '🟢 Sandbox'
+picker_screen '1/3 (1)' '🟢 Sandbox'
 tmux send-keys -t "$picker" Tab Enter
 picker_screen 'branch for all repositories [shared]:' '🟢 Sandbox'
 tmux send-keys -t "$picker" BTab Enter

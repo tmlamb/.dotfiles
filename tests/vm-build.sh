@@ -7,12 +7,13 @@ trap 'rm -rf -- "$fixture"' EXIT
 export HOME=$fixture/home
 lib=$fixture/bin/.local/lib/zipline
 runtime=$fixture/runtime
-generation=2
-bundle=$runtime/profile-v2.tar.gz
-template=$runtime/ready-v2.ext4
-base_image=$runtime/dev-v2.ext4
+node=$(command -v node)
+source bin/.local/lib/zipline/vm-disks.sh
+bundle=$runtime/profile-v$generation.tar.gz
+template=$runtime/ready-v$generation.ext4
+base_image=$runtime/dev-v$generation.ext4
 mkdir -p "$lib" "$runtime" "$fixture/arch" "$fixture/zsh" "$fixture/personal/.config/personal" "$HOME"
-cp -R bin/.local/lib/zipline/{profile,vm-profile.sh,vm-build.sh} "$lib/"
+cp -R bin/.local/lib/zipline/{profile,vm-profile.sh,vm-build.sh,bundle.mts} "$lib/"
 cp -R nvim "$fixture/"
 cp arch/pnpm.versions "$fixture/arch/"
 touch "$fixture/zsh/.zshrc" "$fixture/personal/.config/personal/alias" "$base_image"
@@ -27,12 +28,12 @@ vm_image_check() { test -f "$1"; }
 vm_task() {
     echo "$1" >>"$runtime/tasks"
     case $1 in
-        build)
+        profile)
             sleep 0.1
             gzip -c "$2/config/parsers.txt" >"$2/profile.tar.gz" ;;
         prepare)
             [[ ! -e $runtime/fail ]] || exit 1
-            gzip -dc "$5" >"$3" ;;
+            gzip -dc "$6" >"$4" ;;
     esac
 }
 
@@ -52,7 +53,7 @@ build_profile --auto
 cache=$HOME/.local/share/nvim/lazy/nvim-treesitter/parser
 mkdir -p "$cache"
 touch "$cache/yaml.so" "$runtime/fail"
-sha256sum "$bundle" "$template" "$runtime/profile-v2.inputs" >before
+sha256sum "$bundle" "$template" "$runtime/profile-v$generation.inputs" "$bundle.digest" >before
 build_profile --auto & failed=$!
 if wait "$failed"; then exit 1; fi
 sha256sum -c before

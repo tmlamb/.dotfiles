@@ -1,23 +1,12 @@
+import { readFileSync } from 'node:fs';
+import type { Guest } from './vm-gondolin.mts';
+import type { Scope } from './shared/workspace.mts';
+
 // Run inside the guest only. Never execute guest Git configuration or inspect
 // the guest filesystem on the host. This is a warning, not deletion authority.
-const inspect = String.raw`
-set -euo pipefail
-export GIT_OPTIONAL_LOCKS=0 GIT_NO_LAZY_FETCH=1 GIT_TERMINAL_PROMPT=0
-git() { /usr/bin/git -c core.fsmonitor=false -c core.hooksPath=/dev/null "$@"; }
-for tree do
-    cd "$tree"
-    test -e .git
-    changes=$(git status --porcelain=v1 --untracked-files=normal --ignore-submodules=none | wc -l)
-    stashes=$(git stash list --format=%H | wc -l)
-    refs=$(git for-each-ref --count=1 --format='%(objectname)' refs/remotes)
-    commits=unknown
-    if [[ -n $refs ]]; then
-        commits=$(git rev-list --count HEAD --branches --tags --not --remotes)
-    fi
-    printf '%s %s %s\n' "$changes" "$stashes" "$commits"
-done`;
+const inspect = readFileSync(new URL('./guest/git-summary', import.meta.url), 'utf8');
 
-export async function gitSummary(vm, scope) {
+export async function gitSummary(vm: Guest, scope: Scope) {
   const trees = scope.kind === 'directory' ? [scope.selected] : scope.worktrees;
   if (!trees?.length) return null;
   try {

@@ -30,21 +30,9 @@ fetch_for_selection() {
 
 # Both interactive and context flows reuse registered worktrees before adding one.
 prepare_worktree() {
-    local root="$1" branch="$2" path="$3" fetched="$4" base
-    [[ ${path%/*} == "$root" && ! -L $path ]] || die 'expected a direct worktree child'
-    if [[ -e "$path" ]]; then
-        [[ "$(branch_for_worktree "$path")" == "$branch" && -f "$path/.git" ]] \
-            && [[ "$(zipline_git -C "$path" rev-parse --path-format=absolute --git-common-dir)" -ef "$root/.bare" ]] \
-            || die "cannot use $path: not a worktree of $root on $branch"
-    elif zipline_git -C "$root" show-ref --verify --quiet "refs/heads/$branch"; then
-        zipline_git -C "$root" worktree add -- "$path" "$branch" >&2 || die "cannot check out $branch"
-    elif zipline_git -C "$root" show-ref --verify --quiet "refs/remotes/origin/$branch"; then
-        zipline_git -C "$root" worktree add --track -b "$branch" -- "$path" "origin/$branch" >&2 || die "cannot track origin/$branch"
-    else
-        base=$(get_default_branch "$root") || die 'cannot determine default branch'
-        base=$(new_branch_base "$root" "$base") || die 'cannot resolve default branch'
-        zipline_git -C "$root" worktree add --no-track -b "$branch" -- "$path" "$base" >&2 || die "cannot create $branch"
-    fi
+    local root=$1 branch=$2 path=$3 fetched=$4 prepared
+    prepared=$(git_task prepare "$root" "$branch" "$path") || return 1
+    [[ $prepared == "$path" ]] || return 1
     if [[ "$fetched" == true ]]; then
         fast_forward_worktree "$path" "refs/remotes/origin/$branch"
     fi

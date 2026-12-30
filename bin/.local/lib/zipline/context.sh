@@ -1,13 +1,7 @@
 # Discovery is cheap. Validate the entire snapshot and Git registrations
 # before acting on any path, without running project Git on the host.
 context_json() {
-    jq -cse '
-        def text: type == "string" and length > 0 and all(explode[]; . >= 32 and . != 127);
-        select(length == 1) | .[0] | select(
-            .version == 1 and .type == "context" and (.name | text) and (.branch | text) and
-            (.repos | type == "array" and length > 0) and
-            (.repos | length == (unique_by(.repo_root) | length)) and
-            all(.repos[]; (.repo_root | text and startswith("/")) and (.worktree_dir | text and startswith("/"))))'
+    zipline_query manifest
 }
 
 is_context_dir() {
@@ -20,28 +14,11 @@ context_rows() {
 }
 
 context_snapshot() {
-    local base=$1 dir=$2 manifest=$2/.zipline.json data root tree rows
-    [[ ${dir%/*} == "$base" && -d $dir && -O $dir && ! -L $dir && $dir != *[[:cntrl:]]* &&
-        $(realpath -e -- "$dir") == "$dir" ]] || return 1
     if (( $# == 3 )); then
-        data=$(context_json <<<"$3") || return 1
+        zipline_query snapshot "$1" "$2" stdin <<<"$3"
     else
-        [[ -f $manifest && -O $manifest && ! -L $manifest ]] || return 1
-        data=$(context_json <"$manifest") || return 1
+        zipline_query snapshot "$1" "$2"
     fi
-    rows=$(context_rows <<<"$data") || return 1
-    while IFS=$'\t' read -r root tree; do
-        [[ ${root%/*} == "$base" && $root != "$dir" && ${tree%/*} == "$root" &&
-            -O $root && $(realpath -e -- "$tree") == "$tree" ]] || return 1
-        /usr/bin/bash -p "$lib/vm-paths.sh" worktree "$tree" || return 1
-    done <<<"$rows"
-    printf '%s\n' "$data"
-}
-
-context_entries() {
-    local data
-    data=$(context_snapshot "$1" "$2") || return 1
-    context_rows <<<"$data"
 }
 
 find_context_root() {
@@ -56,34 +33,10 @@ find_context_root() {
     return 1
 }
 
-list_contexts() {
-    local file dir
-    for file in "$WORKSPACES"/{*,.[!.]*,..?*}/.zipline.json; do
-        dir=${file%/*}
-        [[ $dir != *[[:cntrl:]]* ]] || continue
-        is_context_dir "$dir" || continue
-        printf '%s\n' "$dir"
-    done
-}
-
-contexts_for_worktree() {
-    local dir
-    while IFS= read -r dir; do
-        if jq -e --arg path "$1" 'any(.repos[]; .worktree_dir == $path)' "$dir/.zipline.json" >/dev/null; then
-            printf '%s\n' "$dir"
-        fi
-    done < <(list_contexts)
-}
-
-matching_context_for_worktree() {
-    local dir
-    local -a matches=()
-    while IFS= read -r dir; do
-        is_archived_context "$dir" || matches+=("$dir")
-    done < <(contexts_for_worktree "$1")
-    # Never pick an arbitrary agent scope when a worktree belongs to several contexts.
-    if (( ${#matches[@]} == 1 )); then printf '%s\n' "${matches[0]}"; fi
-}
+list_contexts() { zipline_query contexts "$WORKSPACES"; }
+contexts_for_worktree() { zipline_query contexts "$WORKSPACES" "$1"; }
+# Never pick an arbitrary agent scope if more than one context matches.
+matching_context_for_worktree() { zipline_query membership "$WORKSPACES" "$1"; }
 
 current_contexts() {
     local root
@@ -117,9 +70,8 @@ context_command() {
     fi
     if [[ -z "$action" ]]; then
         is_archived_context "$dir" && visibility=restore
-        action=$(printf '%s\n' 'add repository' 'remove repository' 'sync repositories' "$visibility context" 'delete context' | \
-            fzf --prompt="${dir##*/} context> ") || return 0
-        action=${action%% *}
+        action=$(zipline_query context-action "${dir##*/}" "$visibility") || return 1
+        [[ -n $action ]] || return 0
     fi
     case "$action" in
         add) add_repo_flow "$dir" ;;
@@ -132,35 +84,10 @@ context_command() {
 
 # Print a reason to keep the worktree, or nothing if it is safe to remove.
 worktree_keep_reason() {
-    local dir="$1" root="$2" path="$3" branch="$4" other common status refs head
-    if [[ ! -d "$path" || -L "$path" || ! -f "$path/.git" || -L "$root" || ! -d "$root/.bare" ||
-          ! "${root%/*}" -ef "$WORKSPACES" || ! "${path%/*}" -ef "$root" ]] ||
-        ! common=$(zipline_git -C "$path" rev-parse --path-format=absolute --git-common-dir) ||
-        [[ ! "$common" -ef "$root/.bare" || "$(branch_for_worktree "$path")" != "$branch" ]]; then
-        echo 'missing or mismatched context worktree'; return
-    fi
-    while IFS= read -r other; do
-        [[ "$other" -ef "$dir" ]] && continue
-        echo "also used by $other"; return
-    done < <(contexts_for_worktree "$path")
-
-    head=$(zipline_git -C "$path" rev-parse --verify HEAD) || return 1
-
-    # A new context branch may lack an upstream but still point at a pushed commit.
-    # Refresh origin first so stale remote-tracking refs cannot authorize deletion.
-    if ! GIT_TERMINAL_PROMPT=0 zipline_git -C "$path" fetch --quiet --prune --no-tags --no-recurse-submodules \
-        origin '+refs/heads/*:refs/remotes/origin/*'; then
-        echo 'cannot verify commits on origin'; return
-    fi
-    refs=$(zipline_git -C "$path" for-each-ref --contains="$head" --format='%(refname)' refs/remotes/origin/) || return 1
-    if [[ -z "$refs" ]]; then echo 'unpushed commits'; return; fi
-    if [[ "$(zipline_git -C "$path" rev-parse --verify HEAD)" != "$head" || "$(branch_for_worktree "$path")" != "$branch" ]]; then
-        echo 'checkout changed during verification'; return
-    fi
-    if ! git_operation_clear "$path"; then echo 'Git operation in progress or unknown'; return; fi
-    status=$(zipline_git -C "$path" status --porcelain --untracked-files=normal --ignored --ignore-submodules=none) || return 1
-    if [[ -n "$status" ]]; then echo 'uncommitted, untracked or ignored files'; return; fi
-    if worktree_in_use "$path"; then echo 'still open in a tmux session'; fi
+    local reason
+    reason=$(git_task keep "$WORKSPACES" "$@") || return 1
+    if [[ -n $reason ]]; then printf '%s\n' "$reason"; return; fi
+    if worktree_in_use "$3"; then echo 'still open in a tmux session'; fi
 }
 
 confirm_session_clean() {
@@ -272,24 +199,13 @@ check_generated_instructions() {
 # The manifest is the sole grant authority. Publish it last, after both
 # outputs are prepared. Restore prior instructions if the final rename fails.
 save_context() (
-    local dir=$1 agents=$1/AGENTS.md data tmp
+    local dir=$1 agents=$1/AGENTS.md tmp
     umask 077
-    local marker='<!-- Generated by Zipline from .zipline.json. Do not edit. -->'
-    data=$(context_snapshot "$WORKSPACES" "$dir" "$2") || die 'invalid context membership'
     lock_context "$dir" "${3:-}"
     check_generated_instructions "$dir"
     tmp=$(mktemp -d "$dir/.zipline-save.XXXXXXXX") || die 'cannot stage context'
     trap 'rm -rf -- "$tmp"' EXIT
-    jq . <<<"$data" >"$tmp/manifest" || die 'cannot prepare context manifest'
-    jq -r --arg marker "$marker" '
-        $marker, "", "# Context: \(.name)", "", "Shared branch: `\(.branch)`", "",
-        "Work directly in the listed worktrees. Treat each repository independently.", "",
-        "- Read AGENTS.md in each worktree, if present, before editing files there.",
-        "- Run Git commands, tests, and builds from the relevant worktree.",
-        "- Do not modify other worktrees or branches unless explicitly requested.",
-        (.repos[] | "", "## \(.repo_root | split("/") | last)", "",
-            "- Worktree: `\(.worktree_dir)`")
-    ' <<<"$data" >"$tmp/instructions" || die 'cannot prepare context instructions'
+    zipline_query stage-context "$WORKSPACES" "$dir" "$tmp" <<<"$2" || die 'cannot prepare context'
     if [[ -f $agents ]]; then cp -p -- "$agents" "$tmp/previous" || die 'cannot back up instructions'; fi
     trap '' INT TERM HUP
     mv -fT -- "$tmp/instructions" "$agents" || die 'cannot publish instructions'
@@ -303,12 +219,6 @@ save_context() (
     fi
 )
 
-regenerate_context_files() {
-    local data
-    data=$(context_snapshot "$WORKSPACES" "$1") || die 'invalid context'
-    save_context "$1" "$data" "$data"
-}
-
 select_repo_root() {
     local output
     output=$(list_repo_roots | fzf --prompt='repo> ' --delimiter=$'\t' --with-nth=1) || return 1
@@ -316,14 +226,10 @@ select_repo_root() {
 }
 
 list_context_candidates() {
-    local exclude_context_dir="$1" alias repo_root
-    list_repo_roots | while IFS=$'\t' read -r alias repo_root; do
-        if [[ -n "$exclude_context_dir" ]] && jq -e --arg root "$repo_root" \
-            'any(.repos[]; .repo_root == $root)' "$exclude_context_dir/.zipline.json" >/dev/null; then
-            continue
-        fi
-        printf '%s\t%s\n' "$alias" "$repo_root"
-    done
+    local exclude_context_dir=$1 members
+    if [[ -z $exclude_context_dir ]]; then list_repo_roots; return; fi
+    members=$(context_json <"$exclude_context_dir/.zipline.json" | jq -r '.repos[].repo_root') || return 1
+    list_repo_roots | awk -F '\t' 'FILENAME != "-" {skip[$0]=1; next} !($2 in skip)' <(printf '%s\n' "$members") -
 }
 
 pick_context_repos() {
@@ -332,18 +238,18 @@ pick_context_repos() {
     # Reload the same filtered list and preserve selections by repo name.
     # fzf expands these variables in its child shell.
     # shellcheck disable=SC2016
-    local init='source "$ZIPLINE_SCRIPT"; load_config' reload='list_context_candidates "$ZIPLINE_CONTEXT_DIR"'
+    local init='source "$ZIPLINE_SCRIPT"; load_config' reload='source "$ZIPLINE_SCRIPT"; list_context_candidates "$ZIPLINE_CONTEXT_DIR"'
     if [[ ${launch_picker:-} == picker ]]; then
         bindings='tab:toggle+up'
         # Ctrl-N runs in a new shell and may change the shared picker mode.
         init+=' picker; launch_picker=picker'
         # shellcheck disable=SC2016
-        refresh='+transform-footer(source "$ZIPLINE_SCRIPT"; workspace_footer dir)'
+        refresh='+transform-footer(source "$ZIPLINE_PICKER"; workspace_footer dir)'
     fi
-    list_context_candidates "$dir" | ZIPLINE_SCRIPT="$(realpath "$0")" ZIPLINE_CONTEXT_DIR="$dir" \
+    list_context_candidates "$dir" | WORKSPACES="$WORKSPACES" ZIPLINE_SCRIPT="$(realpath "$0")" ZIPLINE_CONTEXT_DIR="$dir" \
         launch_fzf --multi --prompt='repos> ' --delimiter=$'\t' --with-nth=1 --id-nth=1 \
             --header='tab: select | ctrl-n: clone repository' --with-shell='bash -c' --bind="$bindings" \
-            --bind="ctrl-n:execute($init; create_repo_flow clone-only)+clear-query+reload-sync($init; $reload)$refresh"
+            --bind="ctrl-n:execute($init; create_repo_flow clone-only)+clear-query+reload-sync($reload)$refresh"
 }
 
 with_context_repos() {
@@ -398,13 +304,9 @@ add_repo_flow() {
 }
 
 remove_repo_flow() {
-    local dir="$1" output root metadata original
+    local dir=$1 metadata original
     original=$(context_snapshot "$WORKSPACES" "$dir") || die 'invalid context membership'
-    jq -e '.repos | length > 1' <<<"$original" >/dev/null || die 'cannot remove the last member; archive or delete the context instead'
-    output=$(jq -r '.repos[] | [(.repo_root | split("/") | last), .repo_root] | join("\t")' <<<"$original" \
-        | fzf --prompt='remove repo> ' --delimiter=$'\t' --with-nth=1) || return 0
-    [[ -n "$output" ]] || return 0
-    root=${output#*$'\t'}
-    metadata=$(jq --arg root "$root" 'del(.repos[] | select(.repo_root == $root))' <<<"$original") || die "cannot remove $root"
+    metadata=$(zipline_query remove-member <<<"$original") || return 1
+    [[ -n $metadata ]] || return 0
     save_context "$dir" "$metadata" "$original"
 }

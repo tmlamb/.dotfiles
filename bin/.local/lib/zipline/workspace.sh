@@ -26,119 +26,21 @@ is_worktree_dir() {
     [[ "$common" -ef "$root/.bare" && -f "$1/.git" ]]
 }
 
-workspace_sessions() {
-    # Aggregate unread and working indicators across all panes.
-    tmux list-sessions -F $'#{?#{W:#{P:#{@zipline-unread}}},1,0}\t#{session_id}\t#{session_name}\t#{@zipline-workspace}\t#{@zipline-sandbox}\t#{?#{W:#{P:#{@zipline-working}}},1,0}\t#{@zipline-vm}\t#{@zipline-config-warning}' 2>/dev/null || true
-}
-
 list_workspaces() {
-    local root path
     # Preserve the initial order. Sessions created later join the live list.
     workspace_sessions | sort -srk1,1 | cut -f2
-    for root in "${ZIPLINE_ROOTS[@]}"; do
-        [[ -d "$root" ]] || continue
-        find "$root" -mindepth 1 -maxdepth 1 -type d -print0
-    done | sort -zu | while IFS= read -r -d '' path; do
-        # Picker rows are newline separated, tab delimited and ANSI enabled.
-        [[ $path != *[[:cntrl:]]* ]] || continue
-        is_archived_context "$path" || printf '%s\n' "$path"
-    done
-}
-
-render_workspaces() {
-    workspace_sessions | awk -F '\t' '
-        function new_sessions(   i, id) {
-            if (added) return
-            added = 1
-            for (i = 1; i <= count; i++) {
-                id = order[i]
-                if (!(id in seen)) print sessions[id]
-            }
-        }
-        FILENAME == "-" {
-            current = ($2 == ENVIRON["ZIPLINE_CURRENT_SESSION"])
-            label = (current ? " \033[2m(current)\033[0m" : "")
-            mode = ($4 == 1 || $5 ? "incomplete" : "host")
-            if ($7 != "") mode = "vm"
-            if ($4 == 1 && $5 ~ /"kind":"directory"/ && $5 ~ /"policy":/) {
-                mode = mode ":read-write"
-                mode = mode ":" ($5 ~ /"agent":"off"/ ? "off" : "on")
-            }
-            if ($8 == "failed") label = label " \033[33m[config update failed: check dotfiles]\033[0m"
-            if ($8 == "unavailable") label = label " \033[33m[config sync unavailable: reopen VM]\033[0m"
-            if ($7 != "" && ($7 !~ /^[a-f0-9]+$/ || length($7) != 64)) mode = "maintenance"
-            indicator = ($1 ? "● " : $6 ? "○ " : "  ")
-            row = "[session]\t" indicator "\t" label "\t" mode "\t" $2 "\t" $3
-            # Empty queries follow input order. Let fzf rank all matches on search.
-            if (current) print row
-            else { order[++count] = $2; sessions[$2] = row }
-            next
-        }
-        /^\$[0-9]+$/ {
-            seen[$0] = 1
-            if ($0 in sessions) print sessions[$0]
-            next
-        }
-        { new_sessions(); print "[dir]\t\t\tdir\t" $0 "\t" $0 }
-        END { new_sessions() }
-    ' - "$ZIPLINE_SNAPSHOT"
-}
-
-refresh_workspaces() {
-    # Returning no action keeps fzf completely idle when the rows haven't changed.
-    render_workspaces >"$ZIPLINE_SNAPSHOT.next" || return
-    cmp -s "$ZIPLINE_SNAPSHOT.next" "$ZIPLINE_SNAPSHOT.rows" && return 0
-    mv "$ZIPLINE_SNAPSHOT.next" "$ZIPLINE_SNAPSHOT.rows" || return
-    # Pin the cursor for live updates only, not for query edits.
-    # fzf evaluates the action in its own shell.
-    # shellcheck disable=SC2016
-    printf '%s\n' 'track-current+reload-sync(cat "$ZIPLINE_SNAPSHOT.rows")'
-}
-
-# fzf runs transforms in a child shell. Keep the choice in the picker's
-# private snapshot directory, separate from the live session list.
-workspace_footer() {
-    local mode=${1:-}
-    if [[ $mode == *:* ]]; then
-        local access agent
-        IFS=: read -r mode access agent <<<"$mode"
-        printf '%s  |  %s, agent %s\n' "$(workspace_footer "$mode")" "$access" "$agent"
-        return
-    fi
-    case $mode in
-        vm) printf '\033[1;32m🟢 Sandbox\033[0m  |  ctrl-x: close session  |  ctrl-alt-x: delete VM  |  ctrl-e: edit access configuration\n'; return ;;
-        sandbox)    printf '\033[1;32m🟢 Sandbox\033[0m\n'; return ;;
-        host)
-            printf '\033[1;31m🔴 Host\033[0m'
-            if [[ ${2:-} != dir ]]; then printf '     |  ctrl-x: close session'; fi
-            printf '\n'; return ;;
-        maintenance) printf 'Temporary VM task | Ctrl-X: cancel\n'; return ;;
-        incomplete) printf '\033[1;31mIncomplete VM session (reopen)\033[0m\n'; return ;;
-        dir) mode=$(<"$ZIPLINE_SNAPSHOT.mode") || return 1 ;;
-        *) return 0 ;;
-    esac
-    if [[ ${2:-} == cycle ]]; then
-        case $mode in
-            sandbox) mode=host ;;
-            host) mode=sandbox ;;
-            *) return 1 ;;
-        esac
-        printf '%s\n' "$mode" >"$ZIPLINE_SNAPSHOT.mode" || return 1
-    fi
-    printf 'Shift-Tab: toggle sandbox isolation  |  '
-    workspace_footer "$mode" dir
+    zipline_query workspaces "${ZIPLINE_ROOTS[@]}"
 }
 
 pick_workspace() (
     vm_refresh_profiles </dev/null >/dev/null 2>&1 &
-    local -x ZIPLINE_SCRIPT
-    ZIPLINE_SCRIPT=$(realpath "$0") || die 'cannot locate Zipline script'
+    local -x ZIPLINE_PICKER="$lib/picker.sh"
     local -x ZIPLINE_SNAPSHOT ZIPLINE_CURRENT_SESSION=''
     local snapshot_dir
     snapshot_dir=$(mktemp -d) || die 'cannot create workspace list'
     trap 'rm -rf -- "$snapshot_dir"' EXIT
     ZIPLINE_SNAPSHOT="$snapshot_dir/order"
-    list_workspaces >"$ZIPLINE_SNAPSHOT"
+    list_workspaces >"$ZIPLINE_SNAPSHOT" || return 1
     printf 'sandbox\n' >"$ZIPLINE_SNAPSHOT.mode" || die 'cannot initialize picker mode'
 
     local output session query='' header='ctrl-n: clone repository | ctrl-g: new context'
@@ -167,9 +69,9 @@ pick_workspace() (
         # shellcheck disable=SC2016
         output=$(fzf --ansi --layout=default --sort --delimiter=$'\t' \
             --with-nth='{2}{6..}{3}' --accept-nth=$'{1}\t{5}' --id-nth=1,5 --bind='change:untrack-current' \
-            --with-shell='bash -c' --bind='every(1):transform:source "$ZIPLINE_SCRIPT"; refresh_workspaces' \
-            --footer=' ' --bind='focus:transform-footer:source "$ZIPLINE_SCRIPT"; workspace_footer {4}' \
-            --bind='btab:transform-footer:source "$ZIPLINE_SCRIPT"; workspace_footer {4} cycle' \
+            --with-shell='bash -c' --bind='every(1):transform:source "$ZIPLINE_PICKER"; refresh_workspaces' \
+            --footer=' ' --bind='focus:transform-footer:source "$ZIPLINE_PICKER"; workspace_footer {4}' \
+            --bind='btab:transform-footer:source "$ZIPLINE_PICKER"; workspace_footer {4} cycle' \
             --info=hidden --bind='result:transform-prompt:echo "workspace [$FZF_MATCH_COUNT/$FZF_TOTAL_COUNT]> "' \
             --expect="$(IFS=,; echo "${keys[*]}")" \
             --header="$header${notice:+$'\n'$notice}" --print-query --query="$query" "${picker_options[@]}" \

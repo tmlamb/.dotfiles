@@ -5,31 +5,19 @@ umask 077
 export PATH=/usr/bin
 lib=$(dirname "$(realpath "${BASH_SOURCE[0]}")")
 source "$lib/core.sh"
-source "$lib/git.sh"
 root=$HOME/.local/state/sandbox
-runtime=$root/gondolin-0.15.0
 cache=/run/user/$UID/zipline-vm
 node=$HOME/.local/bin/node
-cli=$runtime/node_modules/.bin/gondolin
 # shellcheck source=bin/.local/lib/zipline/vm-disks.sh
 source "$lib/vm-disks.sh"
+runtime=$root/gondolin-$gondolin_version
+cli=$runtime/node_modules/.bin/gondolin
 # shellcheck source=bin/.local/lib/zipline/vm-owner.sh
 source "$lib/vm-owner.sh"
 template=$runtime/ready-v$generation.ext4
 base_image=$runtime/dev-v$generation.ext4
 bundle=$runtime/profile-v$generation.tar.gz
 source "$lib/vm-build.sh"
-
-seed() {
-    local kind=$1 dir=$2 ref
-    case $kind in
-        git)
-            ref=$(zipline_git -C "$dir" symbolic-ref HEAD) || die "expected a checked out branch: $dir"
-            zipline_git -C "$dir" bundle create - HEAD "$ref" ;;
-        directory) exec tar -C "$dir" --one-file-system --exclude=.git --exclude=.ssh --exclude=.gnupg --exclude=.aws --exclude=.kube -cf - . ;;
-        context) exec tar -C "$dir" -cf - .zipline.json AGENTS.md ;;
-    esac
-}
 
 confirm_vm_import() {
     local selected=$1 agent=$2 answer sensitive
@@ -48,82 +36,55 @@ confirm_vm_import() {
 }
 
 start() {
-    local server=$1 session=$2 scope=$3 port=$4 key unit dir tree selected='' agent policy
+    local server=$1 session=$2 scope=$3 port=$4 key unit dir selected='' agent
     [[ -r /dev/kvm && -w /dev/kvm ]] || die 'KVM unavailable'
+    key=$(zipline_query preflight <<<"$scope") || exit 1
     if jq -e '.kind == "directory"' <<<"$scope" >/dev/null; then
-        jq -e '.policy.class == "development" and .policy.access == "read-write"' <<<"$scope" >/dev/null ||
-            die 'VM import accepts only writable development directories or registered worktrees'
         selected=$(jq -er .selected <<<"$scope")
         agent=$(jq -er .policy.agent <<<"$scope")
-        policy=$(/usr/bin/bash -p "$lib/vm-paths.sh" directory "$selected" "$agent") || die 'invalid VM directory'
-        jq -e --argjson policy "$policy" '.policy == $policy and .context == "" and .worktrees == []' <<<"$scope" >/dev/null || die 'VM directory policy changed; reopen the picker'
-    else
-        local context
-        context=$(jq -er .context <<<"$scope")
-        if [[ -n $context ]]; then /usr/bin/bash -p "$lib/vm-paths.sh" context "$context"; fi
-        while IFS= read -r tree; do
-            /usr/bin/bash -p "$lib/vm-paths.sh" worktree "$tree"
-        done < <(jq -r '.worktrees[]' <<<"$scope")
     fi
-    # A context opened via a member is the same disk. Network changes don't
-    # silently fork the user's files. The systemd unit serializes ownership.
-    key=$(vm_key <<<"$scope")
     unit=zipline-vm-$key
     dir=$root/vms/$key
     mkdir -p "$dir" "$cache"
     vm_lock "$dir"
-    local rebuild=false sources
-    # Only resume an interrupted import after its metadata was published.
-    if [[ ! -e $dir/root.ext4 && -e $dir/root.ext4.origin.json ]]; then
-        [[ -f $dir/root.ext4.initializing && $(vm_key <"$dir/root.ext4.origin.json") == "$key" ]] ||
-            die 'workspace disk missing; metadata retained. Check vm-backups before recreating.'
-        vm_image_check "$dir/root.ext4.initializing" 34359738368
+    local state sources plan
+    plan=$(zipline_query launch-plan "$dir" <<<"$scope") || exit 1
+    IFS=$'\t' read -r state sources <<<"$plan"
+    [[ -n $sources && $state =~ ^(new|resume|current|rebuild)$ ]] || die 'invalid launch plan'
+    if [[ $state == resume ]]; then
+        vm_image_check "$dir/root.ext4.initializing" "$workspace_bytes"
         mv -T -- "$dir/root.ext4.initializing" "$dir/root.ext4"
         printf 'Zipline: finished interrupted VM import for %s.\n' "${key:0:12}" >&2
     fi
-    sources=$(vm_sources "$scope") || die 'cannot identify VM source paths'
-    if [[ -f $dir/root.ext4 && $(vm_generation "$dir") == "$generation" ]]; then
-        vm_image_check "$dir/root.ext4" 34359738368
-        [[ $(vm_key <"$dir/root.ext4.origin.json") == "$key" ]] || die 'workspace metadata does not match the disk'
-        jq -e --argjson sources "$sources" '.sources == null or
-            (.sources | to_entries | map(.key as $i | .value | .repo //= $sources[$i].repo)) == $sources' \
-            "$dir/root.ext4.origin.json" >/dev/null ||
-            die "host branch, GitHub origin or directory identity changed; disk ${key:0:12} was not opened. See vm-list, vm-backup and vm-recover."
-    fi
-    if [[ -e $dir/root.ext4 && $(vm_generation "$dir") != "$generation" ]]; then
+    if [[ $state == current ]]; then vm_image_check "$dir/root.ext4" "$workspace_bytes"; fi
+    if [[ $state == rebuild ]]; then
         printf 'Zipline: incompatible workspace VM (%s). A rebuild is required before launch.\n' "${key:0:12}" >&2
-        rebuild=true
     fi
-    if [[ ! -e $dir/root.ext4 || $rebuild == true ]]; then
-        if [[ $rebuild == false ]]; then vm_confirm_fork "$scope" "$key"; fi
-        # Report import refusals in the picker, before allocating the VM disk.
-        local changes
-        while IFS= read -r tree; do
-            [[ -e $tree/.git ]] || continue
-            changes=$(zipline_git -C "$tree" status --porcelain --untracked-files=normal) || die "cannot inspect $tree"
-            [[ -z $changes ]] || die "first VM launch requires a clean worktree: $tree. Commit or stash changes (including untracked files), or select a fresh branch."
-            zipline_git -C "$tree" rev-parse --verify -q HEAD >/dev/null || die "VM import requires an initial commit in $tree"
-        done < <(jq -r 'if .kind == "directory" then .selected else .worktrees[] end' <<<"$scope")
+    if [[ $state == new || $state == rebuild ]]; then
+        if [[ $state == new ]]; then vm_confirm_fork "$scope" "$key"; fi
         if [[ -n $selected ]]; then confirm_vm_import "$selected" "$agent"; fi
     fi
-    jq -e '.backend == "vm" and (has("network") | not)' <<<"$scope" >/dev/null || die 'invalid VM scope'
-    ensure_profile
-    if [[ ! -e $dir/root.ext4 || $rebuild == true ]]; then
-        vm_image_check "$template" 34359738368
+    ensure_profile "$dir/root.ext4"
+    if [[ $state == new || $state == rebuild ]]; then
+        vm_image_check "$template" "$workspace_bytes"
     fi
     if [[ -f $dir/root.ext4.refresh && ! -s $bundle ]]; then die 'offline profile unavailable'; fi
-    if [[ $rebuild == true ]]; then vm_reset "$dir"; fi
+    if [[ $state == rebuild ]]; then vm_reset "$dir"; fi
+    if [[ ! -e $dir/root.ext4 ]]; then
+        # A reset interrupted between unlinks must not transfer old grants.
+        rm -f -- "$dir/root.ext4.network.json" "$dir/root.ext4.refresh"
+    fi
     local nonce
     nonce=$(< /proc/sys/kernel/random/uuid)
     mark_owner
     printf 'Zipline: starting workspace VM (%s). Files stay on its private disk.\n' "${key:0:12}" >&2
-    systemd-run --user --quiet --collect --unit="$unit" --service-type=notify --expand-environment=no \
+    local trace=0
+    if [[ ${ZIPLINE_TRACE:-0} == 1 ]]; then trace=1; fi
+    systemd-run --user --quiet --collect --unit="$unit" --service-type=notify --expand-environment=no --setenv="ZIPLINE_TRACE=$trace" \
         -p "ExecStopPost=/usr/bin/rm -f -- $cache/$nonce.sock $dir/root.ext4.importing" \
-        -p NotifyAccess=all -p KillMode=mixed -p TimeoutStartSec=10min -p TimeoutStopSec=35s \
-        -p NoNewPrivileges=yes -p UMask=0077 -p MemoryMax=8G -p CPUQuota=400% -p TasksMax=512 \
-        -p ProtectSystem=strict -p "ReadWritePaths=$dir $cache" \
+        -p NotifyAccess=all -p TimeoutStartSec=10min "${service_options[@]}" -p "ReadWritePaths=$dir $cache" \
         /usr/bin/bash -p "$lib/vm.sh" supervise "$server" "$session" "$key" "$nonce" \
-        "$dir/root.ext4" "$server" "$session" "$scope" "$port" "$sources" ||
+        "$scope" --disk "$dir/root.ext4" --forward "$port" --sources "$sources" ||
         die "VM startup failed or disk busy. See journalctl --user -u $unit -n 25"
 }
 
@@ -139,7 +100,7 @@ vm_recover() (
     if [[ -f $src/SHA256SUMS ]]; then
         vm_digest "$tmp" | cmp - "$src/SHA256SUMS" >&2 || die 'backup verification failed'
     fi
-    vm_task recovery "$tmp" "$tmp/root.ext4" --recover
+    vm_task recovery "$tmp" --disk "$tmp/root.ext4"
 )
 
 client() {
@@ -205,10 +166,10 @@ case $1 in
         if [[ ! -e $base_image ]]; then
             (exec 8>"$runtime/build.lock"
              flock -n 8 || die 'VM image build already running'
-             vm_task build "$runtime")
+             vm_task base "$runtime")
         fi
         build_profile --auto
-        vm_image_check "$template" 34359738368 ;;
+        vm_image_check "$template" "$workspace_bytes" ;;
     supervise) shift; supervise "$@" ;;
     list) vm_list ;;
     notice) vm_notice ;;
@@ -218,7 +179,6 @@ case $1 in
     restore) vm_saved "$@" ;;
     recover) if [[ ${2-} == *.* ]]; then vm_saved "$@"; else vm_manage "$@"; fi ;;
     backup|reset|profile) vm_manage "$@" ;;
-    seed) shift; seed "$@" ;;
     start) shift; start "$@" ;;
     attach) shift; attach "$@" ;;
     export) export_vm "${2:-}" ;;

@@ -1,5 +1,7 @@
 # Zipline sandbox
 
+See [architecture and development](zipline-architecture.md) for module boundaries, runtime requirements, timing and testing.
+
 Start with a disposable project. Sandbox changes stay on a private disk, not in the host checkout. Host mode runs directly on the workstation. Never use live Stow-managed dotfiles as a test project.
 
 ## Zipline (recommended)
@@ -39,6 +41,8 @@ Contexts require a nonempty, distinct set of repository roots directly under the
 ### Ordinary directory checks
 
 Use **Enter** for a writable development directory below `~/workspaces/` or `~/go/src/`. This enables the Pi profile and inference broker for the entire guest. Use Enter for registered worktrees and contexts.
+
+For an ordinary directory or standalone Git checkout, `zl --no-agent DIRECTORY` opens a sandbox without the managed Pi resources, agent pane or inference bridge. It refuses Host mode. Agent-on and agent-off are different disk identities: no files, model history or network grants transfer between them. Close a conflicting session first. This flag does not disable other programs installed in the guest.
 
 The launcher rejects unsafe paths, nested repositories, mount points, hard-linked files, sockets, FIFOs and devices. It checks common relocated host profiles and tools. This is not a secret scanner. Inspect hidden files before confirming a plain directory copy. Use committed history for a standalone Git checkout.
 
@@ -108,7 +112,7 @@ To add a release, update [the Node manifest](../bin/.local/lib/zipline/profile/n
 
 Use `/login` **on the host only**. The default Pi pane, **tmux prefix then Ctrl-P** and `pi` in a Zipline guest shell use the broker without needing a web grant. Chats are stored on that workspace disk; use `/resume` after reopening. An agent-off directory gets neither the profile nor the model broker. In an enabled VM **all guest processes can use model inference**, even without web access. The broker is not a per-workspace spending limit.
 
-On boot Zipline copies selected scalar preferences (including model, provider, thinking level, theme and TUI mode), global `AGENTS.md`, the installed Zipline, Mentor and plan-mode extensions, and automatically discovered skills from `~/.pi/agent/skills` and `~/.agents/skills`. Add a skill there and reopen the VM; no per-skill approval or rebuild is needed. Zipline copies `SKILL.md` bundles, common text and script resources, and top-level Markdown skills. Keep secrets out of those directories. Hidden files, `node_modules` and arbitrary symlink targets are excluded. Invoke `teach` explicitly with `/skill:teach <topic>`; it opts out of automatic model selection. Extension and preference allowlists remain in `bin/.local/lib/zipline/vm-pi.mjs`. These resources are visible to the whole guest. Login data, provider configuration, trust decisions, arbitrary npm packages and host conversations are not copied. Host preferences replace corresponding guest values on boot, including removing previously imported keys that were removed on the host. Pi's settings file stays writable during the session, and unrelated guest settings and conversations persist. The managed skills, extensions, instructions and launcher are guest-local read-only copies refreshed at VM boot, independent of `zl vm-profile`.
+On boot Zipline copies selected scalar preferences (including model, provider, thinking level, theme and TUI mode), global `AGENTS.md`, the installed Zipline, Mentor and plan-mode extensions, and automatically discovered skills from `~/.pi/agent/skills` and `~/.agents/skills`. Add a skill there and reopen the VM; no per-skill approval or rebuild is needed. Zipline copies `SKILL.md` bundles, common text and script resources, and top-level Markdown skills. Keep secrets out of those directories. Hidden files, `node_modules` and arbitrary symlink targets are excluded. Invoke `teach` explicitly with `/skill:teach <topic>`; it opts out of automatic model selection. Extension and preference allowlists remain in `bin/.local/lib/zipline/vm-pi.mts`. These resources are visible to the whole guest. Login data, provider configuration, trust decisions, arbitrary npm packages and host conversations are not copied. Host preferences replace corresponding guest values on boot, including removing previously imported keys that were removed on the host. Pi's settings file stays writable during the session, and unrelated guest settings and conversations persist. The managed skills, extensions, instructions and launcher are guest-local read-only copies refreshed at VM boot, independent of `zl vm-profile`.
 
 Install `stow --no-folding pi` and reload tmux with **prefix r**, then close and reopen any pre-upgrade VM. For Zipline-managed Pi panes, **○** means working and **●** means an unread response or prompt. Focusing that pane clears its unread mark. The host chooses the pane; a guest FIFO carries only idle, working or unread state, never a tmux target or command. Guest processes can spoof these indicators. Shell-launched Pi uses the same profile but does not register an indicator.
 
@@ -216,12 +220,14 @@ Killing a session stops the VM, not its persistent disk. Run these commands on t
 zipline vm-list                  # disk ID, state, generation, compatibility, workspace
 zipline vm-backup ID             # full sparse copy of a stopped VM and its metadata
 zipline vm-backups               # list full-disk backups and their IDs
-zipline vm-restore BACKUP-ID     # verify and restore to an empty disk slot only
+zipline vm-restore BACKUP-ID     # verify and restore without overwriting a disk
 zipline vm-reset ID              # delete a stopped VM disk after confirmation
 (umask 077; zipline vm-recover ID > recovered.tar)  # stopped disk or backup ID
 ```
 
 Existing compatible disks can reopen even when the base template is missing. On launch, Zipline checks disk length and the ext4 signature, not filesystem integrity. It can finish an interrupted final rename after a synced import. Missing disks with retained metadata are listed as `missing`, not silently recreated. Never mount the image on the host.
+
+If only the metadata remains, `zipline vm-restore BACKUP-ID` checks the backup first, then requires `RESTORE <12-character disk ID>` in a terminal. The previous metadata is archived under `.orphan.*/origin.json` in the disk directory. Restore refuses existing disks and pending imports or publications. If `vm-list` reports `publishing` without metadata, preserve the `.initializing` file and investigate before taking further action.
 
 Generation 2 is the first versioned template (QEMU and Docker). Older disks with no generation show `unknown`. On reopening an incompatible disk, Zipline refuses to boot it. Select **B** to back up and delete, **D** to delete without backup, or **Esc/Enter** to cancel. Both destructive choices require typing `DELETE <12-character ID>` exactly. Noninteractive launches never reset. A failed backup stops the reset. Rebuild starts from the current host workspace, **not** the previous disk. Any guest-only commits, edits, Pi history and volumes are lost without a backup. Back up before closing out a project; `vm-export` below is available while the old session is still running.
 
@@ -229,7 +235,7 @@ Backups live outside the workspace in `~/.local/state/sandbox/vm-backups/<key>.<
 
 For a missing host checkout, `vm-recover` boots a **disposable copy** with no broker, external network, or Docker startup, and streams the original guest workspace paths including `.git` to an untrusted tar archive. This can also try an older, unsealed backup with intact metadata if the guest still boots. It is not a filesystem repair tool. Discard partial output on failure or cancellation. Use the full backup, not this tar file, to preserve Pi state and Docker volumes.
 
-For an incompatible image change, bump `generation` in `bin/.local/lib/zipline/vm-disks.sh`, run `bash bin/.local/lib/zipline/vm.sh install` to build the matching template, and check `zipline vm-list` for affected disks. Do not bump for host-only launcher changes. Building a template does not modify running sessions or existing disks.
+For an incompatible image change, bump `image.generation` in `bin/.local/lib/zipline/runtime.json`, run `bash bin/.local/lib/zipline/vm.sh install` to build the matching template, and check `zipline vm-list` for affected disks. Do not bump for host-only launcher changes. Building a template does not modify running sessions or existing disks.
 
 ### Export and backup
 

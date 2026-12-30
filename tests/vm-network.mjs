@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
 import test from 'node:test';
-import { networkPolicy, liveNetwork } from '../bin/.local/lib/zipline/vm-network.mjs';
-import { browserHook, clipboardHook } from '../bin/.local/lib/zipline/vm-desktop.mjs';
+import { networkPolicy } from '../bin/.local/lib/zipline/vm-network.mts';
+import { liveNetwork } from '../bin/.local/lib/zipline/vm-gondolin.mts';
+import { browserHook, clipboardHook } from '../bin/.local/lib/zipline/vm-desktop.mts';
 
 const sources = [{ repo: 'fixture/private', branch: 'topic', identity: 'abc' }];
 function fixture(t) {
@@ -131,6 +132,41 @@ test('native DNS list follows live grants; missing or failed policy transport fa
   await assert.rejects(menu.change('http://example.org:8080', 'revoke'), /transport lost/);
   assert.equal(stopped, true);
   await assert.rejects(menu.change('web', 'session'), /in progress/);
+});
+
+test('unacknowledged permanent grants never survive restart; revocations do', async t => {
+  for (const action of ['always', 'revoke']) {
+    const file = fixture(t);
+    const policy = networkPolicy(sources, file);
+    if (action === 'revoke') policy.change('web', 'always');
+    let stopped = false;
+    const base = { allow_websockets: false, rules: { block_internal_ranges: true, allowed_hosts: policy.hosts() } };
+    const server = { nativeNetwork: { net: { config: { policy: base } } }, transport: {
+      request: async () => {
+        assert.deepEqual(policy.hosts(), []);
+        assert.deepEqual(networkPolicy(sources, file).hosts(), []);
+        throw new Error('not acknowledged');
+      },
+    } };
+    const menu = liveNetwork({ server }, policy, () => { stopped = true; });
+    await assert.rejects(menu.change('web', action), /not acknowledged/);
+    assert.equal(stopped, true);
+    assert.deepEqual(networkPolicy(sources, file).hosts(), []);
+  }
+});
+
+test('failed grant publication after native acknowledgement stops the VM without enabling access', async t => {
+  const file = fixture(t);
+  mkdirSync(`${file}.tmp`);
+  const policy = networkPolicy(sources, file);
+  const base = { allow_websockets: false, rules: { block_internal_ranges: true, allowed_hosts: [] } };
+  let stopped = false;
+  const server = { nativeNetwork: { net: { config: { policy: base } } }, transport: { async request() {} } };
+  const menu = liveNetwork({ server }, policy, () => { stopped = true; });
+  await assert.rejects(menu.change('web', 'always'), { code: 'EISDIR' });
+  assert.equal(stopped, true);
+  assert.deepEqual(policy.hosts(), []);
+  assert.deepEqual(networkPolicy(sources, file).hosts(), []);
 });
 
 test('web grant excludes globally addressed workstation interfaces, including later changes', t => {

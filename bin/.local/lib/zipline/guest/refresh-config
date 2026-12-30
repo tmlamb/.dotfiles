@@ -1,0 +1,14 @@
+set -e
+cd /opt/workspace
+previous=$(readlink defaults)
+stage=$(mktemp -d /opt/workspace/config.XXXXXXXX)
+trap 'rm -rf -- "$stage" "$stage.link" /run/zipline-config' EXIT
+cp -R defaults/. "$stage"/
+cd "$stage"
+apply_config
+echo "$1" >config.digest
+cd /opt/workspace
+ln -s "$(basename "$stage")" "$stage.link"
+mv -Tf "$stage.link" defaults
+trap - EXIT
+if [[ $previous =~ ^config[.][a-zA-Z0-9]{8}$ ]]; then rm -rf -- "$previous"; fi

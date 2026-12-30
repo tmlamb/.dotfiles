@@ -1,0 +1,5 @@
+set -e
+config=/opt/workspace/gitconfig
+if ! git config --system --fixed-value --get include.path "$config" >/dev/null; then
+  git config --system --add include.path "$config"
+fi

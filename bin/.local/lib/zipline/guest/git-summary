@@ -1,0 +1,15 @@
+set -euo pipefail
+export GIT_OPTIONAL_LOCKS=0 GIT_NO_LAZY_FETCH=1 GIT_TERMINAL_PROMPT=0
+git() { /usr/bin/git -c core.fsmonitor=false -c core.hooksPath=/dev/null "$@"; }
+for tree do
+    cd "$tree"
+    test -e .git
+    changes=$(git status --porcelain=v1 --untracked-files=normal --ignore-submodules=none | wc -l)
+    stashes=$(git stash list --format=%H | wc -l)
+    refs=$(git for-each-ref --count=1 --format='%(objectname)' refs/remotes)
+    commits=unknown
+    if [[ -n $refs ]]; then
+        commits=$(git rev-list --count HEAD --branches --tags --not --remotes)
+    fi
+    printf '%s %s %s\n' "$changes" "$stashes" "$commits"
+done

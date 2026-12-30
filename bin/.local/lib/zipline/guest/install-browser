@@ -1,0 +1,4 @@
+set -e
+mkdir -p /run/zipline/bin
+cat >/run/zipline/bin/xdg-open
+chmod 755 /run/zipline/bin/xdg-open

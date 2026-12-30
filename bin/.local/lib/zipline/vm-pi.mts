@@ -12,10 +12,10 @@ const preferences = ['defaultProvider', 'defaultModel', 'defaultThinkingLevel', 
 const extensions = ['zipline.ts', 'mentor/index.ts', 'mentor/git.ts', 'mentor/prompt.md',
   'plan-mode/index.ts', 'plan-mode/utils.ts'];
 
-export function piProfile(home) {
+export function piProfile(home: string) {
   const agent = join(home, '.pi/agent');
   const settings = join(agent, 'settings.json');
-  let host = {};
+  let host: Record<string, unknown> | null = {};
   try {
     if (existsSync(settings) && lstatSync(settings).isFile()) host = JSON.parse(readFileSync(settings, 'utf8')) ?? {};
   } catch {
@@ -23,12 +23,13 @@ export function piProfile(home) {
     console.warn('Zipline: unreadable host Pi preferences; keeping guest settings');
     host = null;
   }
-  const defaults = {};
+  const defaults: Record<string, string | boolean | number> = {};
   for (const key of preferences) {
-    if (['string', 'boolean', 'number'].includes(typeof host?.[key])) defaults[key] = host[key];
+    const value = host?.[key];
+    if (typeof value === 'string' || typeof value === 'boolean' || typeof value === 'number') defaults[key] = value;
   }
-  const files = {};
-  function include(file, name) {
+  const files: Record<string, string> = {};
+  function include(file: string, name: string) {
     if (!existsSync(file)) return;
     const resolved = realpathSync(file);
     if (resolved !== file && resolved !== join(home, '.dotfiles/pi/.pi/agent', name)) return;
@@ -39,7 +40,7 @@ export function piProfile(home) {
   for (const name of extensions) include(join(agent, 'extensions', name), `extensions/${name}`);
   // Discover bundles by SKILL.md, not by name. Prune before descending so
   // unrelated files, nested checkouts and arbitrary symlink targets stay out.
-  function collect(dir, dest, stow, inBundle = false, top = true) {
+  function collect(dir: string, dest: string, stow: string, inBundle = false, top = true) {
     if (!existsSync(dir)) return;
     const resolved = realpathSync(dir);
     if (resolved !== dir && resolved !== stow) return;
@@ -73,41 +74,4 @@ export function piProfile(home) {
 
 // Executed inside the VM. Refresh runtime resources on boot, not on each
 // pane launch. Host preferences win; leave other guest settings and state alone.
-export const installPi = `
-const fs = require('node:fs');
-const path = require('node:path');
-const { defaults, files } = JSON.parse(fs.readFileSync(0, 'utf8'));
-const agent = '/root/.pi/agent';
-fs.mkdirSync(agent, { recursive: true });
-for (const [name, text] of Object.entries(files)) {
-  const target = '/run/agent/' + name;
-  fs.mkdirSync(path.dirname(target), { recursive: true });
-  fs.writeFileSync(target, text, { mode: name.endsWith('.sh') ? 0o700 : 0o600 });
-}
-if (files['AGENTS.md'] && !fs.lstatSync(agent + '/AGENTS.md', { throwIfNoEntry: false })) {
-  fs.symlinkSync('/run/agent/AGENTS.md', agent + '/AGENTS.md');
-}
-if (!defaults) process.exit(0);
-function read(file) {
-  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
-  if (!stat) return {};
-  if (!stat.isFile()) throw new Error('Expected regular settings file');
-  const value = JSON.parse(fs.readFileSync(file, 'utf8'));
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid settings');
-  return value;
-}
-const saved = agent + '/.zipline-defaults.json';
-const settings = agent + '/settings.json';
-let previous, current;
-try { previous = read(saved); current = read(settings); }
-catch { console.warn('Zipline: leaving malformed guest Pi settings unchanged'); process.exit(0); }
-for (const key of new Set([...Object.keys(previous), ...Object.keys(defaults)])) {
-  if (Object.hasOwn(defaults, key)) current[key] = defaults[key];
-  else delete current[key];
-}
-for (const [file, data] of [[settings, current], [saved, defaults]]) {
-  const tmp = file + '.' + require('node:crypto').randomUUID();
-  fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + '\\n', { flag: 'wx', mode: 0o600 });
-  fs.renameSync(tmp, file);
-}
-`;
+export const installPi = readFileSync(new URL('./guest/install-pi.cjs', import.meta.url), 'utf8');

@@ -1,0 +1,7 @@
+set -e
+for path do
+  test -e "$path" || continue
+  path=$(readlink -f "$path")
+  mount --bind "$path" "$path"
+  mount -o remount,bind,ro "$path" "$path"
+done

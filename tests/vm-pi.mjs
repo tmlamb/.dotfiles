@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
-import { piProfile } from '../bin/.local/lib/zipline/vm-pi.mjs';
+import { piProfile } from '../bin/.local/lib/zipline/vm-pi.mts';
 
 test('VM Pi profile selects named resources and primitive preferences, never login or trust data', t => {
   const home = mkdtempSync(join(tmpdir(), 'vm-pi.'));

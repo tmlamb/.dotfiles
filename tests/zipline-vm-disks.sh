@@ -2,8 +2,12 @@
 # Host-side lifecycle tests use an isolated HOME and small fake disk files.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+node=$(command -v node)
 export HOME
 HOME=$(mktemp -d)
+lib=$PWD/bin/.local/lib/zipline
+mkdir -p "$HOME/.local/bin"
+ln -s "$node" "$HOME/.local/bin/node"
 trap 'rm -rf -- "$HOME"' EXIT
 zl=bin/.local/scripts/zipline
 root=$HOME/.local/state/sandbox
@@ -34,13 +38,6 @@ if (vm_confirm_fork "$context" "$context_key") </dev/null 2>"$HOME/err"; then ex
 grep -q "related disk $id" "$HOME/err"
 vm_confirm_fork "$scope" "$key"
 vm_confirm_fork '{"selected":"/unrelated"}' "$context_key"
-# The source inode changes even when its path and contents do not.
-mkdir "$HOME/fixture"
-directory=$(jq -c '.kind = "directory"' <<<"$scope")
-first=$(vm_sources "$directory")
-mv "$HOME/fixture" "$HOME/before"
-mkdir "$HOME/fixture"
-[[ $(vm_sources "$directory") != "$first" ]]
 if $zl vm-reset "$id" </dev/null 2>/dev/null; then exit 1; fi
 if reset $'\e'; then exit 1; fi
 if reset 'dDELETE wrong-id'; then exit 1; fi
@@ -62,6 +59,16 @@ reset "dDELETE $id"
 [[ ! -e $dir/root.ext4.network.json && ! -e $dir/root.ext4.refresh ]]
 $zl vm-restore "$backup"
 cmp "$dir/root.ext4" "$HOME/original"
+# Missing disks require explicit, verified restore. Never discard a pending publication.
+mv "$dir/root.ext4" "$dir/root.ext4.initializing"
+if printf 'RESTORE %s\n' "$id" | script -qec "$zl vm-restore $backup" /dev/null >"$HOME/prompt"; then exit 1; fi
+mv "$dir/root.ext4.initializing" "$HOME/missing"
+if $zl vm-restore "$backup" </dev/null 2>/dev/null; then exit 1; fi
+if printf 'cancel\n' | script -qec "$zl vm-restore $backup" /dev/null >"$HOME/prompt"; then exit 1; fi
+[[ ! -e $dir/root.ext4 && -f $meta ]]
+printf 'RESTORE %s\n' "$id" | script -qec "$zl vm-restore $backup" /dev/null >"$HOME/prompt"
+cmp "$meta" "$dir"/.orphan.*/origin.json
+cmp "$dir/root.ext4" "$HOME/original"
 printf tampered >>"$root"/vm-backups/*/root.ext4
 reset "dDELETE $id"
 if $zl vm-restore "$backup" >"$HOME/err" 2>&1; then exit 1; fi
@@ -73,7 +80,6 @@ reset "bDELETE $id"
 cp "$HOME/original" "$dir/root.ext4"
 reset "dDELETE $id"
 [[ ! -e $dir/root.ext4 && $(find "$root/vm-backups" -name root.ext4 | wc -l) == 2 ]]
-lib=$PWD/bin/.local/lib/zipline
 for i in {1..17}; do
     fixture=$(printf '%s/vms/%064x' "$root" "$i")
     mkdir "$fixture"

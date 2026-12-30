@@ -4,7 +4,7 @@
 # actual data writes too, and require headroom even for two non-sparse images.
 disk=$HOME/.local/state/sandbox/vms/$vmkey/root.ext4
 [[ $tree == "$fixture/a repo/topic" && $fixture == "$HOME"/zipline-vm.???????? ]]
-[[ $(jq -r .selected "$disk.origin.json") == "$tree" && $(stat -c %s "$disk") == 34359738368 ]]
+[[ $(jq -r .selected "$disk.origin.json") == "$tree" && $(stat -c %s "$disk") == "$workspace_bytes" ]]
 (( $(df -B1 --output=avail "$disk" | awk 'NR==2 {print $1}') > 96 * 1024 ** 3 )) || {
     echo 'Full-root drill requires 96 GiB of free host space.' >&2; exit 1;
 }

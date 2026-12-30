@@ -52,7 +52,7 @@ git ls-files -z -- install stowdirs arch/sandbox.packages bin nvim pi pi-broker 
         "$installer" --apply
         [[ $(stat -c '%i' "$home/.tmux.conf") == "$before" ]]
         for file in .local/scripts/{sandbox,zipline} .config/systemd/user/pi-broker.{socket,service} \
-            .local/lib/zipline/{vm.sh,vm.mjs,vm-inventory.py,vm-paths.sh,vm-usage.mjs} \
+            .local/lib/zipline/{vm.sh,vm.mts,storage/inventory.mts,shared/process.mts,host/check-checkout.sh,vm-paths.sh,vm-usage.mts,guest/install-software,runtime.json} \
             .local/lib/pi-broker/{main.mjs,extension.ts} .tmux.conf .zshrc .p10k.zsh .config/personal/alias \
             .config/nvim/lua/tom/init.lua .pi/agent/extensions/{zipline.ts,mentor/index.ts}; do
             [[ -L $home/$file && -f $home/$file ]]

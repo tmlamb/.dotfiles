@@ -55,7 +55,7 @@ refresh_repo_cache() {
 
 repo_cache_lines() {
     [[ -s "$REPO_CACHE" ]] || return 0
-    jq -r '.[] | select(.source == "user:tmlamb") | [.full_name, .source, .ssh_url, .name] | @tsv' "$REPO_CACHE"
+    zipline_query repos <"$REPO_CACHE"
 }
 
 choose_repo() {
@@ -124,7 +124,7 @@ create_repo_flow() {
     status=$?
     [[ $status -eq 0 ]] || exit "$status"
 
-    [[ ${1:-} == clone-only ]] && return 0
+    [[ -n $worktree_path && ${1:-} != clone-only ]] || return 0
     if [[ ${launch_picker:-} == picker ]]; then finish_workspace_picker; fi
     open_tmux_session "$worktree_path" already-fetched
 }

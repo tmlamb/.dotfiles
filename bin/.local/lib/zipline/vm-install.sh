@@ -3,8 +3,9 @@
 set -euo pipefail
 umask 077
 root=$HOME/.local/state/sandbox
-version=0.15.0
-build=4f070f59-d228-53fd-bdcc-0ad0c8c9e7f9
+manifest=$(dirname "$(realpath "$0")")/runtime.json
+IFS=$'\t' read -r version build checksum < <(jq -er '.gondolin | [.version,.imageBuild,.manifestSha256] | @tsv' "$manifest")
+[[ $checksum =~ ^[0-9a-f]{64}$ ]] || exit 1
 [[ -r /dev/kvm && -w /dev/kvm ]] || { echo 'Gondolin requires KVM' >&2; exit 1; }
 [[ -x /usr/bin/qemu-system-x86_64 ]] || {
     echo 'Install qemu-system-x86 first' >&2; exit 1;
@@ -29,7 +30,7 @@ assets=$("$node" "$g" image inspect "$build" | awk -F ': ' '$1 == "assetDir" {pr
 cp -R -- "$assets" image
 (
     cd image
-    echo '7e4f6ec1e204a02a3784c9a3ae07125327227d8f5236fc003d6f7df445b41a8b  manifest.json' | sha256sum -c -
+    printf '%s  manifest.json\n' "$checksum" | sha256sum -c -
     jq -r '. as $m | .assets | to_entries[] | "\($m.checksums[.key])  \(.value)"' manifest.json | sha256sum -c -
 )
 mv -T "$tmp" "$root/gondolin-$version"

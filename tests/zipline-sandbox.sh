@@ -6,6 +6,8 @@ export XDG_CONFIG_HOME=$fixture/config ZIPLINE_WORKSPACES="$fixture/work spaces"
 export ZIPLINE_EDITOR=nvim ZIPLINE_AGENT=bash ZIPLINE_SANDBOX=workspace
 unset TMUX TMUX_PANE
 load_config
+mkdir -p "$fixture/.local/bin"
+ln -s "$(command -v node)" "$fixture/.local/bin/node"
 # Never use the user's tmux server or Git configuration.
 tmux() { command tmux -f /dev/null -S "$fixture/tmux.sock" "$@"; }
 cleanup() {
@@ -251,7 +253,8 @@ jq -n --arg first "$one" --arg second "$two" '
     {version: 1, type: "context", name: "pair", branch: "topic",
      repos: ([$second, $first] | map(member))}
 ' > "$ctx/.zipline.json"
-regenerate_context_files "$ctx"
+initial_context=$(context_snapshot "$WORKSPACES" "$ctx")
+save_context "$ctx" "$initial_context" "$initial_context"
 # Reject every path before dispatching even the first fetch. Exercise the
 # real manifest reader and prove that a stale picker or failed write cannot
 # change the next launch's set of grants.
@@ -295,6 +298,16 @@ tmux set-option -g default-shell /usr/bin/bash
     ZIPLINE_SANDBOX=false
     tmux set-option -g default-command 'exec /usr/bin/sleep 60'
     connect_tmux_session() { printf '%s\n' "$1"; }
+    # The real host adapter should honor the context's manifest order, keep
+    # the agent at its root, and focus the shell for an individual member.
+    sid=$(open_tmux_session "$ctx" already-fetched)
+    [[ $(tmux list-windows -t "$sid" -F '#{window_name}') == $'bash\nsecond\nfirst repo' ]]
+    [[ $(tmux display-message -pt "$sid:" '#{pane_current_path}') == "$ctx" ]]
+    close_tmux_session "$sid"
+    sid=$(open_tmux_session "$a" already-fetched)
+    [[ $(tmux list-windows -t "$sid" -F '#{pane_current_path}') == "$a"$'\n'"$ctx"$'\n'"$a" ]]
+    [[ $(tmux display-message -pt "$sid:" '#{window_index}') == 3 ]]
+    close_tmux_session "$sid"
     bootstrap_id=$(session_id_for_name bootstrap)
     for label in 'name#S:part' "$bootstrap_id"; do
         mkdir "$fixture/$label"

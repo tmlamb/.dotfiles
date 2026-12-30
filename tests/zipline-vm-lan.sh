@@ -16,7 +16,8 @@ nonce=$(< /proc/sys/kernel/random/uuid)
 # The user is mapped to uid 0 inside the namespace. Use a private control socket.
 control=$fixture/$nonce.sock
 tmux() { command tmux -S "$fixture/tmux" -f /dev/null "$@"; }
-node tests/vm-lan.mjs "$HOME/.local/state/sandbox/gondolin-0.15.0" "$control" >"$fixture/log" &
+version=$(jq -er .gondolin.version bin/.local/lib/zipline/runtime.json)
+node tests/vm-lan.mjs "$HOME/.local/state/sandbox/gondolin-$version" "$control" >"$fixture/log" &
 server=$!
 cleanup() {
     tmux kill-server 2>/dev/null || :
@@ -30,8 +31,8 @@ for _ in {1..100}; do [[ -S $control ]] && break; kill -0 "$server"; sleep .1; d
 [[ -S $control ]]
 tmux new-session -ds picker -x 132 -y 32 /usr/bin/bash -c '
     source bin/.local/scripts/zipline
-    vm_network_request() { shift; curl -qfsS --noproxy "*" --unix-socket "$socket" "$@" http://localhost/; }
-    socket=$1
+    vm_socket() { echo "$socket_path"; }
+    socket_path=$1
     vm_edit_network "$2" "$3"
 ' picker "$control" \$0 "$nonce"
 wait_for() {

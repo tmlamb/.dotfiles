@@ -1,0 +1,26 @@
+Usage: zipline [directory | command]
+  (no arguments)   Pick a workspace (Ctrl-N clone, Ctrl-G new context)
+                   Ctrl-E on a VM: blocked requests and live network permissions
+                   Ctrl-E also edits the current context when available
+  --no-agent DIR   Open a development directory without Pi or the broker
+  clone            Clone a repository and open its default worktree
+  worktree         Select or add a worktree for the current or a chosen repo
+  context          Manage a related context or create a new one
+  context new      Choose repositories and one shared branch
+  context list     List context directories
+  context add      Add one or more repositories to a context
+  context remove   Remove a repository from a context
+  context archive  Hide a context directory from the workspace picker
+  context restore  Show an archived context directory again
+  context delete   Delete a context and safely remove its worktrees
+  sync             Fetch and safely fast-forward the current worktree or context
+  vm-profile [ID]  Schedule or cancel an offline profile refresh for a stopped VM
+  vm-list          List workspace disks and image compatibility
+  vm-backup [ID]   Back up a stopped workspace VM disk
+  vm-backups       List saved VM backups
+  vm-restore [ID]  Restore a backup without replacing a workspace disk
+  vm-recover ID    Export files from a stopped disk or backup to stdout (redirect to a file)
+  vm-reset [ID]    Confirm deletion of a stopped disk; rebuild on next launch
+  vm-export NAME   Stream a running workspace VM archive to stdout (redirect to a file)
+  help             Show this help
+Use ./name for a directory named like a command.

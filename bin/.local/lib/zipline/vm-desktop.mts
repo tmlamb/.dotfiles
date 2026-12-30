@@ -2,14 +2,14 @@ import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 
 // Launch in the desktop session, not the controller's restricted service.
-function openDesktop(url) {
+function openDesktop(url: string) {
   return promisify(execFile)('/usr/bin/systemd-run', [
     '--user', '--quiet', '--collect', '--expand-environment=no', '/usr/bin/xdg-open', url,
   ], { timeout: 5000 });
 }
 
 // Only navigation forms emitted by vim-rhubarb, including Markdown line links.
-function githubLink(value, repos) {
+function githubLink(value: string, repos: Set<string>) {
   const match = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)(\/[^?#]*)?(?:\?plain=1)?(?:#L\d+(?:-L\d+)?)?$/.exec(value);
   if (!match || /\s/.test(value) || !repos.has(match[1].toLowerCase())) return false;
   const path = match[2] || '/';
@@ -21,14 +21,15 @@ function githubLink(value, repos) {
   });
 }
 
-export function browserHook(sources, launch = openDesktop) {
+type SendText = (value: string) => Promise<unknown>;
+export function browserHook(sources: { repo: string }[], launch: SendText = openDesktop) {
   const repos = new Set(sources.map(source => source.repo.toLowerCase()));
   return textPost('http://browser.internal/open', 4096, 2000, value => githubLink(value, repos), launch);
 }
 
 // wl-copy forks to serve the selection. Don't leave output pipes open in that child.
-export function copyText(text) {
-  return new Promise((resolve, reject) => {
+export function copyText(text: string) {
+  return new Promise<void>((resolve, reject) => {
     const child = spawn('/usr/bin/wl-copy', ['--type', 'text/plain;charset=utf-8'], {
       stdio: ['pipe', 'ignore', 'ignore'], timeout: 2000,
     });
@@ -39,7 +40,7 @@ export function copyText(text) {
   });
 }
 
-export function clipboardHook(attached, copy = copyText) {
+export function clipboardHook(attached: () => boolean, copy: SendText = copyText) {
   return textPost('http://clipboard.internal/copy', 1024 * 1024, 150,
     value => value.length > 0 && !value.includes('\0'), async value => {
       if (!attached()) throw new Error('No attached client');
@@ -47,9 +48,9 @@ export function clipboardHook(attached, copy = copyText) {
     });
 }
 
-function textPost(endpoint, limit, interval, valid, send) {
+function textPost(endpoint: string, limit: number, interval: number, valid: (text: string) => boolean, send: SendText) {
   let next = 0;
-  return async request => {
+  return async (request: Request) => {
     if (request.url !== endpoint || request.method !== 'POST' || !request.body) {
       return new Response(null, { status: 403 });
     }

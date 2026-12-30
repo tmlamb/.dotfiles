@@ -1,0 +1,7 @@
+apk add --no-cache git zsh neovim vim tar build-base go ripgrep fd curl openssh-client coreutils util-linux docker docker-cli-compose
+npm install -g --no-audit --no-fund "@earendil-works/pi-coding-agent@$1" "pnpm@$2"
+npm cache clean --force
+/usr/local/bin/pi --version
+git config --system user.name Zipline
+git config --system user.email workspace@localhost
+printf '%s\n' 'export EDITOR=nvim' 'PROMPT="%~ %# "' > /root/.zshrc
