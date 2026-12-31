@@ -119,6 +119,26 @@ def qualify(lab, lib, start, stop, copy_disk, terminal):
                 cd ~/.dotfiles
                 test "$(bash bin/.local/lib/zipline/vm-profile.sh --digest)" = "$(cat ~/.local/state/sandbox/gondolin-*/profile-v*.inputs)"
             ''')
+            if (lab / 'sources.json').is_file():
+                check(directory, 'isolated dev branches', '''
+                    source ~/.bashrc
+                    test "$(realpath "$(command -v gh)")" = /usr/bin/git-remote-lab
+                    for repo in ~/.dotfiles ~/ansible; do
+                        cd "$repo"
+                        test "$(git branch --show-current)" = dev
+                        test "$(git rev-parse HEAD)" = "$(git rev-parse lab-base)"
+                        test "$(git remote get-url origin)" = "lab::${repo##*/}"
+                        test -z "$(git status --porcelain)"
+                        test ! -S /run/agent/github.sock
+                        if git ls-remote origin >/dev/null 2>&1; then exit 1; fi
+                        git add -A
+                        git diff --cached --quiet
+                        printf 'qualification\\n' >>README.md
+                        git commit -qam 'Test offline commit'
+                        git reset --hard lab-base
+                    done
+                    if git cat-file -e HEAD:.ssh/id_rsa 2>/dev/null; then exit 1; fi
+                ''')
             if (lab / 'ansible.sha256').is_file():
                 check(directory, 'Ansible workstation links, offline tools and seed removal', '''
                     cd ~/ansible

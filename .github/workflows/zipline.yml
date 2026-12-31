@@ -1,0 +1,24 @@
+name: Zipline
+on:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  portable:
+    name: Zipline portable checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: sudo apt-get update && sudo apt-get install -y zsh tmux shellcheck jq ripgrep cpio
+      - run: npm ci --prefix pi --ignore-scripts --no-audit --no-fund
+      - run: shellcheck bin/.local/lib/zipline/lab/{configure,provision,stage.sh}
+      - run: python3 -IB tests/zipline-lab-git.py
+      - run: bash tests/verify-sandbox.sh --portable

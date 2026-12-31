@@ -10,6 +10,7 @@ import type { Scope } from './shared/workspace.mts';
 import config from './runtime.json' with { type: 'json' };
 import { workspaceIngress } from './vm-ingress.mts';
 import { gitSummary } from './vm-usage.mts';
+import { githubGrant } from './shared/github.mts';
 import { networkPolicy } from './vm-network.mts';
 import { listenNetwork } from './vm-control.mts';
 import { installPi, piProfile } from './vm-pi.mts';
@@ -140,7 +141,7 @@ async function setupWorkspace(scope: Scope) {
   // config makes plain git push/pull work; enforcement is entirely host-side.
   for (const { path: tree, repo, branch } of github) {
     if (!branch) throw new Error('GitHub source missing branch');
-    await run(['sh', '-ec', guestScript('git-origin'), 'git-origin', tree, `https://github.com/${repo}.git`, branch]);
+    await run(['sh', '-ec', guestScript('git-origin'), 'git-origin', tree, githubGrant(repo, branch).url, branch]);
   }
   if (github.length) {
     await run(['sh', '-ec', guestScript('install-browser')], readFileSync(`${import.meta.dirname}/profile/xdg-open`));

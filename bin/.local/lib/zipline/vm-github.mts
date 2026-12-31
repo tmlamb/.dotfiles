@@ -2,6 +2,7 @@
 // Never pass through guest headers, cookies, redirects or a guest-chosen URL.
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { allowsUpdate, gitAuthorization, githubGrant, type GitHubGrant } from './shared/github.mts';
 
 const run = promisify(execFile);
 async function githubToken() {
@@ -18,35 +19,31 @@ async function githubToken() {
 // optional capabilities, a flush packet, then pack data. Reject other forms
 // rather than guessing. Force and ordinary updates look identical here;
 // GitHub rulesets must enforce fast-forwards, reviews and protected branches.
-export function allowedUpdate(body: Buffer, branch: string) {
+export function allowedUpdate(body: Buffer, grant: GitHubGrant) {
   const prefix = body.subarray(0, 4).toString('latin1');
   if (!/^[0-9a-fA-F]{4}$/.test(prefix)) return false;
   const end = parseInt(prefix, 16);
   if (end < 4 || end > 65520 || body.subarray(end, end + 4).toString('latin1') !== '0000') return false;
   const line = body.subarray(4, end).toString('latin1');
-  const update = /^[0-9a-f]{40} ([0-9a-f]{40}) (refs\/heads\/[^\0\s]+)(?:\0([ -~]*))?\n?$/.exec(line);
-  if (!update || /^0+$/.test(update[1]) || update[3]?.includes('push-options')) return false;
-  return Buffer.from(update[2], 'latin1').equals(Buffer.from(`refs/heads/${branch}`));
+  const update = /^([^ ]+) ([^ ]+) ([^\0\n ]+)(?:\0([ -~]*))?\n?$/.exec(line);
+  if (!update || update[4]?.includes('push-options')) return false;
+  return allowsUpdate(grant, Buffer.from(update[3], 'latin1'), update[1], update[2]);
 }
 
-interface Route { method: 'GET' | 'POST'; service: string; branch: string; grant: string }
+interface Route { method: 'GET' | 'POST'; service: string; grant: GitHubGrant }
 export function githubHooks(grants: { repo: string; branch: string | null }[], { token = githubToken, send = fetch } = {}) {
   const routes = new Map<string, Route>();
   for (const { repo, branch } of grants) {
-    if (!/^[\w-]+\/[\w.-]+$/.test(repo) || /^\.+$/.test(repo.split('/')[1]) || !branch) {
-      throw new Error('Invalid GitHub workspace grant');
-    }
-    const grant = `git:${repo}:${branch}`;
+    const grant = githubGrant(repo, branch);
     for (const service of ['git-upload-pack', 'git-receive-pack']) {
-      const base = `https://github.com/${repo}.git`;
-      routes.set(`${base}/info/refs?service=${service}`, { method: 'GET', service, branch, grant });
-      routes.set(`${base}/${service}`, { method: 'POST', service, branch, grant });
+      routes.set(`${grant.url}/info/refs?service=${service}`, { method: 'GET', service, grant });
+      routes.set(`${grant.url}/${service}`, { method: 'POST', service, grant });
     }
   }
-  return { grantFor: (url: string) => routes.get(url)?.grant, async onRequest(request: Request) {
+  return { grantFor: (url: string) => routes.get(url)?.grant.id, async onRequest(request: Request) {
     const route = routes.get(request.url);
     if (!route) return; // Ordinary mediated web traffic gets no credentials.
-    const { method, service, branch } = route;
+    const { method, service, grant } = route;
     const denied = (message: string) => new Response(`Zipline: ${message}\n`, { status: 403 });
     if (request.method !== method) return denied('unsupported Git request');
     const headers: Record<string, string> = { 'user-agent': 'git/zipline', 'accept-encoding': 'identity' };
@@ -65,13 +62,12 @@ export function githubHooks(grants: { repo: string; branch: string | null }[], {
       if (service === 'git-receive-pack' && body.equals(Buffer.from('0000'))) {
         return new Response(null, { headers: { 'content-type': 'application/x-git-receive-pack-result' } });
       }
-      if (service === 'git-receive-pack' && !allowedUpdate(body, branch)) {
-        return denied(`only a single update to refs/heads/${branch} is allowed; no deletions or tags`);
+      if (service === 'git-receive-pack' && !allowedUpdate(body, grant)) {
+        return denied(`only a single update to ${grant.ref} is allowed; no deletions or tags`);
       }
     }
     try {
-      const auth = Buffer.from(`x-access-token:${await token()}`).toString('base64');
-      headers.authorization = `Basic ${auth}`;
+      headers.authorization = gitAuthorization(await token());
     } catch {
       return denied('GitHub login unavailable. Run gh auth login on the host');
     }

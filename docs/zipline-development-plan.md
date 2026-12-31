@@ -62,6 +62,6 @@ Reopening a VM does not reimport host changes. `zipline sync` acts on host check
 
 - [x] [Zipline Lab](zipline-lab.md) runs an independent headless Arch installation with Stow, guest sudo, systemd and brokered Pi inference. `zl lab` opens Pi directly. `zl lab test` uses a disposable clone and a fake provider.
 - [x] Verify nested KVM, Gondolin and a real agent-off Zipline workspace without requiring nested virtualization for ordinary workspaces.
-- [ ] Keep real-host checks for desktop, hardware, external networking and isolation behavior the offline Lab cannot reproduce. Reviewed promotion is still separate from the Lab's untrusted patch export.
+- [ ] Keep real-host checks for desktop, hardware, external networking and isolation behavior the offline Lab cannot reproduce. The Lab optionally publishes dotfiles and Ansible through an attachment-only GitHub App bridge. Review and merge on GitHub; pull manually on the host.
 
 **Target workflow:** edit and test in Sandbox, review a local diff, promote to an isolated host worktree, run the relevant integration tier, then merge and deploy intentionally. Keep the feature-branch workflow available as a fallback throughout.

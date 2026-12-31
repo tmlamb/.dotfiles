@@ -13,7 +13,7 @@ s.connect('{PORTS}/qemu/ssh')
 socket.send_fds(socket.socket(fileno=1), [b'x'], [s.fileno()])'''
 
 
-def ssh(directory, command, *, tty=False, broker=None):
+def ssh(directory, command, *, tty=False, broker=None, github=None):
     args = ['/usr/bin/ssh', '-F', '/dev/null', '-T' if not tty else '-tt', '-e', 'none',
             '-i', str(directory / 'client'), '-o', 'IdentitiesOnly=yes', '-o', 'IdentityAgent=none',
             '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=4',
@@ -23,6 +23,8 @@ def ssh(directory, command, *, tty=False, broker=None):
             '-o', f'ProxyCommand=/usr/bin/python -I -c {shlex.quote(PROXY)}']
     if broker:
         args += ['-o', 'ExitOnForwardFailure=yes', '-R', f'/run/agent/pi-broker.sock:{broker}']
+    if github:
+        args += ['-R', f'/run/agent/github.sock:{github}']
     return [*args, 'tom@zipline-lab', command]
 
 

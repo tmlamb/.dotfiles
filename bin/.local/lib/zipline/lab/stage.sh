@@ -11,21 +11,14 @@ gen=$(jq -er .image.generation "$manifest")
 pi=$(jq -er .guest.pi "$manifest")
 runtime=$HOME/.local/state/sandbox/gondolin-$version
 mkdir -p boot payload seed/home/{.local/{bin,state,lib},.ssh,.dotfiles,ansible/tasks}
-# The Ansible checkout also contains private data. Never copy it wholesale or
-# evaluate its playbook on the host. Include only the required local task graph.
-for file in local.yml tasks/{lab,dotfiles,node-setup,zsh-setup,release-tools,sandbox}.yml; do
-    src=$HOME/ansible/$file
-    [[ -f $src && $(realpath "$src") == "$src" ]] || { echo "Missing trusted $src" >&2; exit 1; }
-    install -m600 "$src" "seed/home/ansible/$file"
-done
+# sources.py staged only approved paths. Never execute upstream code here or
+# let dev select arbitrary Git objects from the host's plugin checkouts.
 (cd seed/home/ansible && sha256sum local.yml tasks/*.yml) > seed/ansible.sha256
-# Only a source snapshot. No working tree, Git configuration, remotes or history.
-revision=$(git -C "$repo" rev-parse HEAD)
-git -C "$repo" archive "$revision" bin arch tests docs install README.md stowdirs .gitignore \
-    tmux nvim zsh pi pi-broker personal/.config/personal/{alias,env} | tar -C seed/home/.dotfiles -xf -
-printf '%s\n' "$revision" > seed/revision
+cmp "$repo/nvim/.config/nvim/lazy-lock.json" seed/home/.dotfiles/nvim/.config/nvim/lazy-lock.json || {
+    echo 'Lab needs the trusted host Neovim lockfile and plugin cache' >&2; exit 1;
+}
 python -I "$lib/packages.py"
-cp "$lib/configure" seed/
+cp "$lib/configure" "$lib/guest_github.py" seed/
 # The prepared bundle includes a superset of the guest's default parsers.
 # Verify freshness before adapting its stamp to the guest's empty parser cache.
 git -C "$repo" diff --quiet HEAD -- arch/pnpm.versions nvim/.config/nvim/{parsers.txt,lazy-lock.json} \

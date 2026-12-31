@@ -20,6 +20,7 @@ ca-certificates
 fzf
 git
 github-cli
+gitleaks
 iproute2
 jq
 neovim

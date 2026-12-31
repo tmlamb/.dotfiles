@@ -1,5 +1,7 @@
 """Zipline Lab: a single isolated Arch development workstation per host user."""
+from contextlib import nullcontext
 import fcntl
+import json
 import os
 from pathlib import Path
 import pwd
@@ -23,17 +25,17 @@ SNAPS = LAB / 'snapshots'
 GIB = 1024 ** 3
 HELP = '''Usage: zipline lab [command]
   install             Install Arch with the offline Ansible Lab profile
-  fresh               Rebuild from host HEAD, test, then replace all Lab state
+  reset [--hard]      Rebuild dev from GitHub dev (or main with --hard); destroys all Lab state
+  github check        Verify host GitHub App permissions without publishing
   start | status      Start without attaching, or inspect the Lab
   (no arguments)      Open Pi with inference for the entire Lab until detach
   stop [--force]      Shut down (--force cuts power, risks data loss)
   restart             Shut down and boot the persistent disk
   snapshot NAME       Save a stopped disk; never overwrite an existing snapshot
   restore NAME        Replace the stopped disk after confirmation
-  reset               Restore the clean installed snapshot after confirmation
   export              Send committed changes since lab-base to redirected stdout
   test                Exercise a disposable clean clone with a fake broker (stopped only)
-Ctrl-] leaves the terminal and closes its broker connection. The Lab stays running.'''
+Ctrl-] closes inference and optional GitHub publishing for the entire Lab. The VM stays running.'''
 
 
 def private(path):
@@ -79,21 +81,24 @@ def qualify_machine(directory):
     (directory / 'qualified').touch()
 
 
-def install(fresh=False):
+def install(reset=False, hard=False):
+    from sources import prepare
     require_stopped()
     replacing = LAB.exists()
     if replacing:
-        if not fresh:
+        if not reset:
             raise RuntimeError('Lab already installed; refusing to overwrite it')
         private(LAB)
         if not DISK.is_file() or DISK.is_symlink() or not (LAB / 'revision').is_file():
             raise RuntimeError('Unrecognized Lab state; refusing replacement')
-        prompt = 'Discard ALL Lab work, unexported commits, nested VMs and snapshots? Type fresh: '
-        if not sys.stdin.isatty() or input(prompt) != 'fresh':
-            raise RuntimeError('Fresh install cancelled')
+        branch = 'main' if hard else 'dev (main if missing)'
+        prompt = f'Rebuild both repos from GitHub {branch}? Lose ALL unpushed work, VMs and snapshots [y/N] '
+        if not sys.stdin.isatty() or not sys.stdout.isatty() or input(prompt).lower() not in ('y', 'yes'):
+            raise RuntimeError('Lab reset cancelled')
     space(120 * GIB)
     with tempfile.TemporaryDirectory(dir=ROOT) as tmp:
         stage = Path(tmp)
+        prepare(stage, hard)
         sp.run(['/usr/bin/bash', '-p', LIB / 'stage.sh'], cwd=stage, check=True)
         print('Installing Arch and running local.yml --tags lab inside the offline VM...', file=sys.stderr)
         try:
@@ -111,7 +116,8 @@ def install(fresh=False):
         (stage / 'seed/revision').rename(out / 'revision')
         (stage / 'seed/ansible.sha256').rename(out / 'ansible.sha256')
         copy_disk(out / 'disk', out / 'snapshots/clean')
-        if fresh:
+        (stage / 'sources.json').rename(out / 'sources.json')
+        if reset:
             qualify_machine(out)
         require_stopped()
         sp.run(['sync', '-f', out], check=True)
@@ -121,7 +127,7 @@ def install(fresh=False):
             sp.run(['mv', '--exchange', '--no-copy', '-T', out, LAB], check=True)
         else:
             out.rename(LAB)
-    print('Fresh Lab ready. Run zl lab.' if fresh else 'Installed. Run zl lab test before enabling inference.')
+    print('Lab ready. Run zl lab.' if reset else 'Installed. Run zl lab test before enabling inference.')
 
 
 def start(directory=LAB):
@@ -196,10 +202,16 @@ def terminal(directory, broker):
     env = {'HOME': str(HOME), 'PATH': '/usr/bin', 'LANG': 'C.UTF-8',
            'TERM': os.environ.get('TERM', 'xterm-256color')}
     # No guest-controlled escape sequences go straight to the user's terminal.
-    with tempfile.TemporaryDirectory(dir=PORTS) as tmp:
-        tmux = ['tmux', '-S', f'{tmp}/terminal', '-f', LIB / 'terminal.conf']
+    from github_bridge import attachment
+    with tempfile.TemporaryDirectory(dir=PORTS) as tmp, (attachment(directory, Path(tmp)) if directory == LAB else nullcontext()) as github:
+        config = LIB / 'terminal.conf'
+        if github:
+            settings = config.read_text().replace('INFERENCE ENABLED FOR ENTIRE VM', 'INFERENCE + PUBLIC GITHUB WRITE')
+            config = Path(tmp) / 'terminal.conf'
+            config.write_text(settings)
+        tmux = ['tmux', '-S', f'{tmp}/terminal', '-f', config]
         try:
-            sp.run([*tmux, 'new-session', '-s', 'lab', '--', *ssh(directory, command, tty=True, broker=broker)],
+            sp.run([*tmux, 'new-session', '-s', 'lab', '--', *ssh(directory, command, tty=True, broker=broker, github=github)],
                    env=env, check=True)
         finally:
             sp.run([*tmux, 'kill-server'], env=env, stderr=sp.DEVNULL)
@@ -230,13 +242,21 @@ def main(args):
     private(PORTS)
     with (ROOT / 'lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if args in (['install'], ['fresh']):
-            return install(fresh=args == ['fresh'])
+        if args == ['github', 'check']:
+            from github_app import check
+            return check()
+        if args in (['install'], ['reset'], ['reset', '--hard']):
+            return install(reset=args[0] == 'reset', hard=len(args) == 2)
         if args == ['status']:
             if not LAB.exists():
                 print('Lab not installed. Run zl lab install.')
             else:
-                print('Arch Lab:', 'running' if active() else 'stopped', '| source:', (LAB / 'revision').read_text().strip())
+                print('Arch Lab:', 'running' if active() else 'stopped')
+                if (LAB / 'sources.json').exists():
+                    for repo, info in json.loads((LAB / 'sources.json').read_text()).items():
+                        print(f'{repo} dev | installed: {info["base"]} | last observed upstream: {info["expected"] or "absent"}')
+                else:
+                    print('Legacy snapshot (reset required for GitHub):', (LAB / 'revision').read_text().strip())
                 print('Snapshots:', ', '.join(sorted(p.name for p in SNAPS.iterdir())))
             return
         if not DISK.is_file():
@@ -252,8 +272,6 @@ def main(args):
             return qualify_machine(LAB)
         if args == ['export']:
             return export()
-        if args == ['reset']:
-            return snapshot('restore', 'clean')
         if len(args) == 2 and args[0] in ('snapshot', 'restore'):
             return snapshot(*args)
         if args:

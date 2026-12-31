@@ -37,12 +37,15 @@ NET
 printf 'd /run/agent 0700 tom tom -\n' >/etc/tmpfiles.d/lab.conf
 systemctl enable sshd systemd-networkd
 systemctl mask systemd-networkd-wait-online.service
-install -d /opt/lab
+install -d /opt/lab /usr/local/bin
+install -m755 /seed/guest_github.py /usr/bin/git-remote-lab
+ln -s /usr/bin/git-remote-lab /usr/local/bin/gh
 install -m644 /seed/broker.ts /opt/lab/broker.ts
 cp -a /seed/pi /opt/lab/node_modules
 chmod -R a+rX /opt/lab
 cp -a /seed/home/. /home/tom/
 cd /home/tom
+ln -s /usr/bin/git-remote-lab .local/bin/gh
 mkdir -p workspaces/fixture .local/lib .local/state/sandbox/"$(</seed/runtime)"
 # Expose only the verified, read-only local package set. Leave the installed
 # pacman configuration and keyring alone; remove this temporary database below.
@@ -75,13 +78,11 @@ chown -R tom:tom /home/tom
 chmod 700 .ssh
 chmod 600 .ssh/authorized_keys
 runuser -u tom -- bash -e <<'USER'
-cd ~/.dotfiles
-git init -q -b zipline-dev
-git config user.name 'Lab developer'
-git config user.email 'lab@localhost'
-git add .
-git commit -qm "Lab baseline from $(</etc/zipline-lab)"
-git tag lab-base
+for repo in ~/.dotfiles ~/ansible; do
+    cd "$repo"
+    [[ $(git branch --show-current) == dev && $(git rev-parse lab-base) == "$(git rev-parse HEAD)" ]]
+    [[ $(git remote get-url origin) == "lab::${repo##*/}" && -z $(git status --porcelain) ]]
+done
 cd ~/ansible
 sha256sum --check /seed/ansible.sha256
 ANSIBLE_NOCOLOR=1 ansible-playbook -i 'localhost,' -c local local.yml \

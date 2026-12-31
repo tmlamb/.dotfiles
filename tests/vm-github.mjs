@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { allowedUpdate, githubHooks } from '../bin/.local/lib/zipline/vm-github.mts';
+import { githubGrant, gitAuthorization, allowsUpdate } from '../bin/.local/lib/zipline/shared/github.mts';
 
 const branch = 'release/one';
+const grant = githubGrant('fixture/private', branch);
 const grants = [{ repo: 'fixture/private', branch }];
 const base = 'https://github.com/fixture/private.git';
 const receive = `${base}/git-receive-pack`;
@@ -15,15 +17,36 @@ function packet(ref = `refs/heads/${branch}`, oid = '1'.repeat(40), caps = 'repo
 }
 const valid = Buffer.from(`${packet()}0000PACK`);
 
+test('Lab and workspace grants use the same repo, branch, OID and credential boundaries', () => {
+  const lab = githubGrant('tmlamb/.dotfiles', 'dev');
+  assert.equal(lab.url, 'https://github.com/tmlamb/.dotfiles.git');
+  for (const repo of ['owner/..', 'owner/repo?token', 'other@github.com/repo', 'owner/repo/sub']) {
+    assert.throws(() => githubGrant(repo, 'dev'));
+  }
+  for (const invalid of [null, '', './dev', 'dev..main', 'dev:main', 'dev\n', 'dev.lock', 'dev//foo']) {
+    assert.throws(() => githubGrant('owner/repo', invalid));
+  }
+  const zero = '0'.repeat(40), oid = 'a'.repeat(40);
+  assert.ok(allowsUpdate(lab, 'refs/heads/dev', zero, oid));
+  for (const [ref, old, head] of [['refs/heads/main', zero, oid], ['refs/tags/dev', zero, oid],
+    [lab.ref, 'invalid', oid], [lab.ref, oid, zero], [lab.ref, oid, 'HEAD']]) {
+    assert.equal(allowsUpdate(lab, ref, old, head), false);
+  }
+  for (const credential of ['', 'secret\n', 'two tokens']) assert.throws(() => gitAuthorization(credential));
+});
+
 test('one exact branch update, with no additional commands, deletions or push options', () => {
-  assert.ok(allowedUpdate(valid, branch));
+  assert.ok(allowedUpdate(valid, grant));
+  const line = `${'1'.repeat(40)} ${'2'.repeat(40)} ${grant.ref}\n`;
+  const length = (line.length + 4).toString(16).padStart(4, '0');
+  assert.ok(allowedUpdate(Buffer.from(`${length}${line}0000PACK`), grant));
   for (const command of [
     packet('refs/heads/main'), packet('refs/heads/release/one-extra'), packet('refs/tags/release/one'),
     packet(undefined, '0'.repeat(40)), packet() + packet('refs/heads/main'),
     packet(undefined, undefined, 'push-options'), packet('refs/heads/release/one\nother'),
     packet('refs/heads/release/one\0fake'), '0000', 'ffff', '0001', 'xxx1',
-  ]) assert.equal(allowedUpdate(Buffer.from(`${command}0000PACK`), branch), false);
-  assert.equal(allowedUpdate(valid.subarray(0, -5), branch), false);
+  ]) assert.equal(allowedUpdate(Buffer.from(`${command}0000PACK`), grant), false);
+  assert.equal(allowedUpdate(valid.subarray(0, -5), grant), false);
 });
 
 test('no authentication outside pinned Git paths or for malformed pushes', async () => {

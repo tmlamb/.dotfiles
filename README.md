@@ -29,7 +29,7 @@ Update managed Pi from an idle host terminal with `pi-update`. If you already us
 
 ## Zipline
 
-`zl lab` opens Pi in [Zipline Lab](docs/zipline-lab.md), an independent Arch workstation for developing Zipline and testing nested Gondolin VMs. The entire Lab has inference access while attached. **Ctrl-]** detaches and closes the grant. See `zl lab help` for installation, qualification and recovery.
+`zl lab` opens Pi in [Zipline Lab](docs/zipline-lab.md), an independent Arch workstation for developing Zipline and testing nested Gondolin VMs. The entire Lab has inference and, if explicitly enabled, [GitHub publishing](docs/zipline-lab.md#github-app-setup) while attached. **Ctrl-]** detaches and closes both grants. `zl lab reset` rebuilds both offline `dev` checkouts from GitHub (`--hard` starts from `main` instead). Inside the Lab, use `git push origin dev` and `gh pr create --base main --head dev -t 'Title' -b 'Summary'`. Host checkouts stay on `main` and are updated manually. See `zl lab help` for installation, qualification and recovery.
 
 `zipline` (`zl` in Zsh) opens directories, Git worktrees and multi-repository contexts in tmux. Run `zl help` for commands. Install the `bin` Stow package to get the launcher and [application modules](docs/zipline-architecture.md) together. Requires the managed Node 24.2+ runtime at `~/.local/bin/node` (native TypeScript, no build), Bash 4.3+, current Git, GNU awk, jq, fzf and tmux. Context management uses `flock` and Zipline's Linux worktree validation, including in Host mode. Zipline uses numeric tmux IDs rather than interpreting display names as targets. GitHub CLI is used for the repository picker and authenticated Git when explicitly granted in a VM.
 
