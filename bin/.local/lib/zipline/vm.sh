@@ -124,6 +124,7 @@ attach() {
             fi ;;
         --editor)
             cwd=$(pwd -P)
+            # shellcheck disable=SC2016 # The guest shell expands the editor argument.
             set -- bash -c '"$1" . && exec zsh -i -o ignoreeof' editor "$1" ;;
         --shell)
             cwd=$(jq -r '.selected' <<<"$scope")
@@ -134,6 +135,7 @@ attach() {
         extra+=(--env ZIPLINE_TMUX_STATUS=1)
         if [[ -n ${channel:-} ]]; then extra+=(--env "ZIPLINE_VM_EVENTS=$channel"); fi
     fi
+    # shellcheck disable=SC2016 # Expand PATH and positional arguments inside the VM.
     client attach "$id" --cwd "$cwd" --env TERM="${TERM:-screen-256color}" --env PI_OFFLINE=1 \
         --env PATH=/run/zipline/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin --env HOME=/root \
         --env ZIPLINE_VM=1 --env "ZIPLINE_WORKTREES=$(jq -r '.worktrees[]' <<<"$scope")" "${extra[@]}" -- \

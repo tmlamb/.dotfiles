@@ -86,10 +86,14 @@ done
     git -C "$main" replace -d HEAD
 )
 
+# Each Git fixture sets HOME in its own subshell so helpers write only here.
+use_fixture_home() { export HOME=$fixture; }
+
 # Exercise SSH without a real client, account, agent or network. The fake
 # transport runs upload-pack only on the fixed local repository, never argv.
 (
-    export HOME=$fixture GIT_SSH=$fixture/fake-ssh GIT_SSH_VARIANT=ssh FIXTURE_ORIGIN=$one/main
+    use_fixture_home
+    export GIT_SSH=$fixture/fake-ssh GIT_SSH_VARIANT=ssh FIXTURE_ORIGIN=$one/main
     unset SSH_AUTH_SOCK GIT_SSH_COMMAND GIT_ASKPASS SSH_ASKPASS
     cat >"$GIT_SSH" <<'SSH'
 #!/usr/bin/bash
@@ -140,7 +144,8 @@ SSH
 # Replace just the HTTPS transport in this fixture. Run a real Git credential
 # lookup with synthetic helpers and no sockets, secrets or real account.
 (
-    export HOME=$fixture GIT_EXEC_PATH=$fixture/helpers GIT_ASKPASS=$fixture/askpass
+    use_fixture_home
+    export GIT_EXEC_PATH=$fixture/helpers GIT_ASKPASS=$fixture/askpass
     unset SSH_AUTH_SOCK SSH_ASKPASS
     mkdir "$GIT_EXEC_PATH"
     cat >"$GIT_EXEC_PATH/git-remote-https" <<'SH'
@@ -179,7 +184,7 @@ SH
 # Test live, incoming and unconfigured LFS attributes. A failed check must
 # leave user edits intact and must not advance HEAD or create a worktree.
 (
-    export HOME=$fixture
+    use_fixture_home
     source_dir=$fixture/attributes
     git init -qb main "$source_dir"
     mkdir "$source_dir/nested"

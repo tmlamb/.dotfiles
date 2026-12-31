@@ -29,6 +29,7 @@ cleanup() {
 trap cleanup EXIT
 for _ in {1..100}; do [[ -S $control ]] && break; kill -0 "$server"; sleep .1; done
 [[ -S $control ]]
+# shellcheck disable=SC2016 # Expand the picker arguments in the tmux pane's Bash process.
 tmux new-session -ds picker -x 132 -y 32 /usr/bin/bash -c '
     source bin/.local/scripts/zipline
     vm_socket() { echo "$socket_path"; }
