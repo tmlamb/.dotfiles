@@ -32,6 +32,19 @@ list_workspaces() {
     zipline_query workspaces "${ZIPLINE_ROOTS[@]}"
 }
 
+# Called only inside pick_workspace's subshell, where the snapshot locals
+# are still in scope. Clean up before handing off to the selected session.
+finish_workspace_picker() {
+    case $(<"$ZIPLINE_SNAPSHOT.mode") in
+        sandbox) ZIPLINE_SANDBOX=workspace ;;
+        host) ZIPLINE_SANDBOX=false; ZIPLINE_SANDBOX_FORWARD='' ;;
+        *) die 'invalid picker mode' ;;
+    esac
+    validate_session_config
+    rm -rf -- "$snapshot_dir"
+    trap - EXIT
+}
+
 pick_workspace() (
     vm_refresh_profiles </dev/null >/dev/null 2>&1 &
     local -x ZIPLINE_PICKER="$lib/picker.sh"
@@ -122,17 +135,6 @@ pick_workspace() (
         *) connect_tmux_session "${fzf_value#*$'\t'}" ;;
     esac
 )
-
-finish_workspace_picker() {
-    case $(<"$ZIPLINE_SNAPSHOT.mode") in
-        sandbox) ZIPLINE_SANDBOX=workspace ;;
-        host) ZIPLINE_SANDBOX=false; ZIPLINE_SANDBOX_FORWARD='' ;;
-        *) die 'invalid picker mode' ;;
-    esac
-    validate_session_config
-    rm -rf -- "$snapshot_dir"
-    trap - EXIT
-}
 
 handle_selected_dir() {
     local selected context root
