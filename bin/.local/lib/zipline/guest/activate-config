@@ -18,5 +18,7 @@ ln -s "$stage" "$stage.link"
 mv -Tf "$stage.link" /run/zipline-current
 trap - EXIT
 if [[ $previous =~ ^/run/zipline-live[.][a-zA-Z0-9]{8}$ ]]; then
-  umount -l "$previous" && rm -rf -- "$previous" || :
+  if umount -l "$previous"; then
+    rm -rf -- "$previous" || :
+  fi
 fi
