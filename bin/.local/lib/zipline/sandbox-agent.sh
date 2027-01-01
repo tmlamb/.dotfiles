@@ -8,7 +8,7 @@ mode=${1:?missing launch mode}
 shift
 case $mode in
     --describe) zipline_query describe "$@"; exit ;;
-    --session-shell|--session-editor|--session-agent) mode=--${mode#--session-} ;;
+    --session-shell|--session-editor|--session-agent|--session-lab) mode=--${mode#--session-} ;;
     --pi-window) mode=--agent; set -- pi ;;
     *) die 'invalid VM launch mode' ;;
 esac
@@ -20,7 +20,7 @@ digest=$(printf %s "$scope" | sha256sum)
 [[ ${digest%% *} == "$ZIPLINE_SCOPE_ID" ]] || die 'sandbox scope changed; recreate the Zipline session'
 # Normalize retired network defaults only after checking the pin.
 fields=$(jq -er 'select(.backend == "vm" and (.network // "none") == "none") |
-    [.workspaces, .selected, .context, (.kind // "repository"), (.policy | tojson)] |
+    [.workspaces, .selected, .context, (.kind // "repository"), (.policy | tojson), (.profile // "")] |
     select(all(.[]; type == "string" and all(explode[]; . >= 32 and . != 127))) | .[]' <<<"$scope") || die 'invalid VM session metadata'
 mapfile -t args <<<"$fields"
 current=$(zipline_query describe "${args[@]}")

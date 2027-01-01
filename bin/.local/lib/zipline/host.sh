@@ -27,13 +27,13 @@ if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
     if [[ $1 == sync ]]; then sync_current; exit; fi
     require_command fzf
     case $1 in
-        picker) pick_workspace ;;
+        picker) pick_workspace "${2:-sandbox}" ;;
         clone) create_repo_flow ;;
         worktree) open_worktree ;;
         context) context_command "${2:-}" ;;
         directory) handle_selected_dir "$2" ;;
         no-agent)
-            [[ $ZIPLINE_SANDBOX == workspace ]] || die '--no-agent requires a sandboxed directory'
+            [[ $ZIPLINE_SANDBOX == workspace || $ZIPLINE_SANDBOX == lab ]] || die '--no-agent requires a sandboxed directory'
             selected=$(realpath -e -- "$2") || die 'cannot resolve directory'
             open_tmux_session "$selected" directory off ;;
         *) die 'invalid host operation' ;;

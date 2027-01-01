@@ -47,16 +47,23 @@ start() {
     dir=$root/vms/$key
     mkdir -p "$dir" "$cache"
     vm_lock "$dir"
-    local state sources plan
+    local state sources plan image=$template bytes=$workspace_bytes profile
+    profile=$(jq -r '.profile // "sandbox"' <<<"$scope")
+    if [[ $profile == lab ]]; then
+        image=$root/lab/template/root.ext4
+        bytes=$((96 * 1024**3))
+        [[ -s $root/lab/template/kernel && -s $root/lab/template/initrd && -s $root/lab/template/manifest.json ]] ||
+            die 'Lab template missing. Run zl lab install first.'
+    fi
     plan=$(zipline_query launch-plan "$dir" <<<"$scope") || exit 1
     IFS=$'\t' read -r state sources <<<"$plan"
     [[ -n $sources && $state =~ ^(new|resume|current|rebuild)$ ]] || die 'invalid launch plan'
     if [[ $state == resume ]]; then
-        vm_image_check "$dir/root.ext4.initializing" "$workspace_bytes"
+        vm_image_check "$dir/root.ext4.initializing" "$bytes"
         mv -T -- "$dir/root.ext4.initializing" "$dir/root.ext4"
         printf 'Zipline: finished interrupted VM import for %s.\n' "${key:0:12}" >&2
     fi
-    if [[ $state == current ]]; then vm_image_check "$dir/root.ext4" "$workspace_bytes"; fi
+    if [[ $state == current ]]; then vm_image_check "$dir/root.ext4" "$bytes"; fi
     if [[ $state == rebuild ]]; then
         printf 'Zipline: incompatible workspace VM (%s). A rebuild is required before launch.\n' "${key:0:12}" >&2
     fi
@@ -64,9 +71,9 @@ start() {
         if [[ $state == new ]]; then vm_confirm_fork "$scope" "$key"; fi
         if [[ -n $selected ]]; then confirm_vm_import "$selected" "$agent"; fi
     fi
-    ensure_profile "$dir/root.ext4"
+    if [[ $profile != lab ]]; then ensure_profile "$dir/root.ext4"; fi
     if [[ $state == new || $state == rebuild ]]; then
-        vm_image_check "$template" "$workspace_bytes"
+        vm_image_check "$image" "$bytes"
     fi
     if [[ -f $dir/root.ext4.refresh && ! -s $bundle ]]; then die 'offline profile unavailable'; fi
     if [[ $state == rebuild ]]; then vm_reset "$dir"; fi
@@ -115,12 +122,18 @@ attach() {
     # Only the agent starts at the shared context when opening a member.
     local -a events=() extra=()
     case $mode in
-        --agent)
+        --agent|--lab)
             cwd=$(jq -r 'if .context != "" then .context else .selected end' <<<"$scope")
-            if [[ $1 == pi ]]; then
+            if [[ $1 == pi ]] && jq -e '.policy.agent != "off"' <<<"$scope" >/dev/null; then
                 local channel
                 channel=$(od -An -N12 -tx1 /dev/urandom | tr -d ' ')
                 events=("$id" "$channel" "$cli")
+            fi
+            if [[ $mode == --lab ]]; then
+                jq -e '.profile == "lab"' <<<"$scope" >/dev/null || die 'not a Lab workspace'
+                local name
+                name=$(tmux display-message -pt "$TMUX_PANE" '#{session_name}') || die 'cannot identify Lab session'
+                set -- /usr/bin/bash -ec "$(<"$lib/lab/workspace-tmux")" lab "$@" "${name#lab-}"
             fi ;;
         --editor)
             cwd=$(pwd -P)
@@ -134,6 +147,16 @@ attach() {
     if /usr/bin/python3 -ISB "$lib/status.py" --vm "${events[@]}"; then
         extra+=(--env ZIPLINE_TMUX_STATUS=1)
         if [[ -n ${channel:-} ]]; then extra+=(--env "ZIPLINE_VM_EVENTS=$channel"); fi
+    fi
+    if [[ $(jq -r '.profile // ""' <<<"$scope") == lab ]]; then
+        client attach "$id" --cwd "$cwd" --env TERM="${TERM:-screen-256color}" --env PI_OFFLINE=1 \
+            --env ZIPLINE_VM=1 --env ZIPLINE_LAB=1 --env LANG=C.UTF-8 --env EDITOR=nvim \
+            --env NODE_EXTRA_CA_CERTS=/run/gondolin/ca-certificates.crt \
+            --env "ZIPLINE_WORKTREES=$(jq -r '.worktrees[]' <<<"$scope")" "${extra[@]}" -- \
+            /usr/bin/setpriv --reuid=tom --regid=tom --init-groups /usr/bin/env HOME=/home/tom USER=tom LOGNAME=tom \
+            SHELL=/usr/bin/zsh XDG_RUNTIME_DIR=/run/user/1000 \
+            PATH=/run/zipline/bin:/home/tom/.local/bin:/home/tom/.local/scripts:/usr/local/bin:/usr/bin "$@"
+        return
     fi
     # shellcheck disable=SC2016 # Expand PATH and positional arguments inside the VM.
     client attach "$id" --cwd "$cwd" --env TERM="${TERM:-screen-256color}" --env PI_OFFLINE=1 \

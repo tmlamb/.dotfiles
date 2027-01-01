@@ -19,6 +19,6 @@ jobs:
           package-manager-cache: false
       - run: sudo apt-get update && sudo apt-get install -y zsh tmux shellcheck jq ripgrep cpio
       - run: npm ci --prefix pi --ignore-scripts --no-audit --no-fund
-      - run: shellcheck bin/.local/lib/zipline/lab/{configure,provision,stage.sh}
+      - run: shellcheck bin/.local/lib/zipline/lab/{configure,provision,stage.sh,qemu,workspace-init,workspace-tmux} bin/.local/lib/zipline/guest/lab-home-link
       - run: python3 -IB tests/zipline-lab-git.py
       - run: bash tests/verify-sandbox.sh --portable

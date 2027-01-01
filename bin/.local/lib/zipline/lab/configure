@@ -1,5 +1,5 @@
 #!/usr/bin/bash
-# Guest only, chrooted into the fresh Arch root by provision.
+# Guest only, chrooted into the fresh Gondolin template by provision.
 set -euo pipefail
 [[ -f /seed/revision && -b /dev/vdb && ! -e /etc/zipline-lab ]]
 export PATH=/usr/bin HOME=/root LC_ALL=C.UTF-8
@@ -7,48 +7,19 @@ install -m644 /seed/revision /etc/zipline-lab
 echo zipline-lab >/etc/hostname
 echo LANG=C.UTF-8 >/etc/locale.conf
 printf '127.0.0.1 localhost zipline-lab\n::1 localhost\n' >/etc/hosts
-useradd -m -u 1000 -G wheel,kvm -s /bin/bash tom
-# No password logins. Only the dedicated Lab public key is accepted.
+useradd -m -u 1000 -G wheel,kvm,docker -s /bin/bash tom
 usermod -p '*' tom
 printf 'tom ALL=(ALL:ALL) NOPASSWD: ALL\n' >/etc/sudoers.d/lab
 chmod 440 /etc/sudoers.d/lab
-cp /seed/ssh_host_ed25519_key{,.pub} /etc/ssh/
-chmod 600 /etc/ssh/ssh_host_ed25519_key
-cat >/etc/ssh/sshd_config.d/10-lab.conf <<'SSH'
-HostKey /etc/ssh/ssh_host_ed25519_key
-PasswordAuthentication no
-KbdInteractiveAuthentication no
-PermitRootLogin no
-AllowUsers tom
-AllowAgentForwarding no
-AllowTcpForwarding remote
-AllowStreamLocalForwarding remote
-StreamLocalBindUnlink yes
-X11Forwarding no
-SSH
-cat >/etc/systemd/network/10-lab.network <<'NET'
-[Match]
-Driver=virtio_net
-[Network]
-Address=10.0.2.15/24
-LinkLocalAddressing=no
-IPv6AcceptRA=no
-NET
 printf 'd /run/agent 0700 tom tom -\n' >/etc/tmpfiles.d/lab.conf
-systemctl enable sshd systemd-networkd
-systemctl mask systemd-networkd-wait-online.service
 install -d /opt/lab /usr/local/bin
-install -m755 /seed/guest_github.py /usr/bin/git-remote-lab
-ln -s /usr/bin/git-remote-lab /usr/local/bin/gh
-install -m644 /seed/broker.ts /opt/lab/broker.ts
 cp -a /seed/pi /opt/lab/node_modules
 chmod -R a+rX /opt/lab
 cp -a /seed/home/. /home/tom/
 cd /home/tom
-ln -s /usr/bin/git-remote-lab .local/bin/gh
-mkdir -p workspaces/fixture .local/lib .local/state/sandbox/"$(</seed/runtime)"
-# Expose only the verified, read-only local package set. Leave the installed
-# pacman configuration and keyring alone; remove this temporary database below.
+mkdir -p workspaces .local/state/sandbox/"$(</seed/runtime)"
+tar -xf /seed/runtime.tar -C ".local/state/sandbox/$(</seed/runtime)"
+# Expose only the verified local packages for the offline Ansible run.
 mkdir -p /var/lib/pacman/sync
 cp /seed/repo/lab.db /var/lib/pacman/sync/lab.db
 cat >/run/lab-pacman.conf <<'PACMAN'
@@ -58,30 +29,19 @@ Architecture = auto
 Server = file:///seed/repo
 SigLevel = Never
 PACMAN
-tar -xf /seed/runtime.tar -C ".local/state/sandbox/$(</seed/runtime)"
-cat >.local/bin/pi <<'PI'
-#!/usr/bin/bash
-set -eu
-[[ -S /run/agent/pi-broker.sock ]] || { echo 'Attach with zl lab to enable inference.' >&2; exit 1; }
-exec "$HOME/.local/bin/node" /opt/lab/node_modules/.bin/pi -e /opt/lab/broker.ts "$@"
-PI
-chmod 755 .local/bin/pi
 cat >.bashrc <<'BASH'
 export PATH="$HOME/.local/bin:$HOME/.local/scripts:$PATH"
 export ZIPLINE_LAB=1 EDITOR=nvim
 alias zl=zipline
-PS1='\[\e[35m\][LAB]\[\e[0m\] \w \$ '
+PS1='\w \$ '
 BASH
 cp .bashrc .bash_profile
 printf 'export ZIPLINE_LAB=1\n' >.zshenv
 chown -R tom:tom /home/tom
-chmod 700 .ssh
-chmod 600 .ssh/authorized_keys
 runuser -u tom -- bash -e <<'USER'
 for repo in ~/.dotfiles ~/ansible; do
     cd "$repo"
-    [[ $(git branch --show-current) == dev && $(git rev-parse lab-base) == "$(git rev-parse HEAD)" ]]
-    [[ $(git remote get-url origin) == "lab::${repo##*/}" && -z $(git status --porcelain) ]]
+    [[ -n $(git branch --show-current) && -z $(git remote) && -z $(git status --porcelain) ]]
 done
 cd ~/ansible
 sha256sum --check /seed/ansible.sha256
@@ -93,7 +53,26 @@ stamp=("$HOME"/.local/state/sandbox/gondolin-*/profile-v*.inputs)
 [[ ${#stamp[@]} == 1 && -f ${stamp[0]} ]]
 bash bin/.local/lib/zipline/vm-profile.sh --digest >"${stamp[0]}"
 [[ -L ~/.local/scripts/zipline && -L ~/.zshrc && -x ~/.local/bin/node ]]
-printf 'fixture\n' >~/workspaces/fixture/README.md
 USER
 rm /run/lab-pacman.conf /var/lib/pacman/sync/lab.db
-install -m644 /seed/ansible.sha256 /etc/zipline-lab-ansible.sha256
+git config --system --add include.path /run/zipline-gitconfig
+runuser -u tom -- env COREPACK_ENABLE_NETWORK=0 PATH=/home/tom/.local/bin:/usr/bin \
+    corepack install -g "pnpm@$(</seed/pnpm-version)"
+ln -s /opt/lab/node_modules/.bin/pi /usr/local/bin/pi
+ln -s /run/agent/bin/pi .local/bin/pi
+ln -s /home/tom/.local/bin/node /usr/local/bin/node
+install -d /var/lib/systemd/linger
+touch /var/lib/systemd/linger/tom
+for exe in sandboxd sandboxfs sandboxingress; do install -m755 "/seed/$exe" /usr/bin/; done
+install -m755 /seed/workspace-init /usr/local/bin/
+cat >/etc/systemd/system/zipline-guest.service <<'UNIT'
+[Unit]
+After=systemd-udev-trigger.service user@1000.service
+Wants=user@1000.service
+[Service]
+ExecStart=/usr/local/bin/workspace-init
+StandardError=journal+console
+[Install]
+WantedBy=multi-user.target
+UNIT
+systemctl enable zipline-guest.service

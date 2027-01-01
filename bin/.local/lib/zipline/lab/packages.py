@@ -8,7 +8,8 @@ import shutil
 import subprocess as sp
 import sys
 
-BOOTSTRAP = 'base linux openssh sudo git ansible'.split()
+BOOTSTRAP = ('base linux sudo git ansible docker docker-compose docker-buildx go gopls '
+             'git-delta lua-language-server typescript typescript-language-server').split()
 # Pre-fetch the superset required by the target, not the host's effective
 # manifest (a workstation with a local Neovim build omits its Arch package).
 TOOLS = 'base-devel nodejs npm cpio rsync fd'.split()

@@ -34,6 +34,8 @@ export function launch([backend, socket, session, first, agent, editor, root, se
   }
   if (!/^%\d+$/.test(first)) throw Error('Missing initial pane');
   let layout: Layout;
+  const lab = backend === 'lab';
+  if (lab) backend = 'vm';
   if (backend === 'vm') {
     // Fail closed even during setup: new panes must never fall back to a host shell.
     const shell = 'exec /usr/bin/bash -p "$HOME/.local/lib/zipline/sandbox-agent.sh" --session-shell';
@@ -41,7 +43,7 @@ export function launch([backend, socket, session, first, agent, editor, root, se
       'set-option', '-t', session, 'default-shell', '/usr/bin/bash', ';',
       'set-environment', '-t', session, 'ZIPLINE_SCOPE_ID', 'pending', ';',
       'set-option', '-t', session, '@zipline-sandbox', 'pending');
-    const scope = describe(root, selected, context, kind, policy);
+    const scope = describe(root, selected, context, kind, policy, lab ? 'lab' : '');
     const raw = JSON.stringify(scope);
     const pin = createHash('sha256').update(raw).digest('hex');
     tmux('set-option', '-t', session, '@zipline-sandbox', raw, ';',
@@ -57,6 +59,22 @@ export function launch([backend, socket, session, first, agent, editor, root, se
   } else throw new Error('Unknown window backend');
 
   const { windows, focus } = windowPlan(layout, backend);
+  if (lab) {
+    // Only the terminal crosses the VM boundary. Keep the normal layout inside
+    // guest tmux, and leave every other host session's key bindings alone.
+    // Keep project paths out of tmux's command parser (notably trailing ';').
+    const plan = JSON.stringify(windows.flatMap(({ role, cwd, label }) => [role, cwd, label ?? '']));
+    tmux('bind-key', '-T', 'zipline-lab', 'C-]', 'new-window', '-c', '#{session_path}',
+      '/usr/bin/env', `${lib}/../../scripts/zipline`);
+    tmux('set-option', '-t', session, 'prefix', 'None', ';',
+      'set-option', '-t', session, 'prefix2', 'None', ';',
+      'set-option', '-t', session, 'key-table', 'zipline-lab', ';',
+      'set-option', '-wt', first, 'remain-on-exit', 'failed', ';',
+      'rename-window', '-t', first, 'Lab', ';',
+      'respawn-pane', '-k', '-t', first, '/usr/bin/bash', '-p',
+      `${lib}/sandbox-agent.sh`, '--session-lab', agent, editor, String(focus), plan);
+    return;
+  }
   let target = first;
   for (const [index, window] of windows.entries()) {
     const { role, cwd } = window;

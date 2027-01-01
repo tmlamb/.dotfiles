@@ -16,7 +16,7 @@ export function launchPlan(dir: string, raw: string) {
     const policy = validate('directory', [scope.selected], scope.policy.agent);
     if (!isDeepStrictEqual(policy, scope.policy)) throw Error('VM directory policy changed; reopen the picker');
   } else {
-    const current = describe(scope.workspaces, scope.selected, scope.context);
+    const current = describe(scope.workspaces, scope.selected, scope.context, 'repository', 'null', scope.profile);
     if (!isDeepStrictEqual(current, scope)) throw Error('workspace membership changed; reopen the picker');
     if (scope.context) validate('context', [scope.context]);
     else validate('worktree', scope.worktrees);

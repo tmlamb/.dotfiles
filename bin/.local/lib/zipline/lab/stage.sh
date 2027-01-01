@@ -10,24 +10,28 @@ version=$(jq -er .gondolin.version "$manifest")
 gen=$(jq -er .image.generation "$manifest")
 pi=$(jq -er .guest.pi "$manifest")
 runtime=$HOME/.local/state/sandbox/gondolin-$version
-mkdir -p boot payload seed/home/{.local/{bin,state,lib},.ssh,.dotfiles,ansible/tasks}
-# sources.py staged only approved paths. Never execute upstream code here or
-# let dev select arbitrary Git objects from the host's plugin checkouts.
+mkdir -p boot payload seed/home/.local/{bin,state,lib}
+# sources.py staged only approved paths. Verify plugin pins before using them.
 (cd seed/home/ansible && sha256sum local.yml tasks/*.yml) > seed/ansible.sha256
 cmp "$repo/nvim/.config/nvim/lazy-lock.json" seed/home/.dotfiles/nvim/.config/nvim/lazy-lock.json || {
     echo 'Lab needs the trusted host Neovim lockfile and plugin cache' >&2; exit 1;
 }
 python -I "$lib/packages.py"
-cp "$lib/configure" "$lib/guest_github.py" seed/
+cp "$lib/configure" "$lib/workspace-init" seed/
+(
+    cd "$runtime/image"
+    printf '%s  manifest.json\n' "$(jq -er .gondolin.manifestSha256 "$manifest")" | sha256sum -c --quiet -
+    jq -r '. as $m | .assets | to_entries[] | "\($m.checksums[.key])  \(.value)"' manifest.json | sha256sum -c --quiet -
+)
+for exe in sandboxd sandboxfs sandboxingress; do
+    debugfs -R "dump /usr/bin/$exe seed/$exe" "$runtime/image/rootfs.ext4"
+    test -s "seed/$exe"
+done
+jq -er .guest.pnpm "$manifest" > seed/pnpm-version
 # The prepared bundle includes a superset of the guest's default parsers.
 # Verify freshness before adapting its stamp to the guest's empty parser cache.
 git -C "$repo" diff --quiet HEAD -- arch/pnpm.versions nvim/.config/nvim/{parsers.txt,lazy-lock.json} \
     bin/.local/lib/zipline/{profile,vm-profile.sh} || { echo 'Commit profile inputs first' >&2; exit 1; }
-cp "$repo/pi-broker/.local/lib/pi-broker/extension.ts" seed/broker.ts
-ssh-keygen -q -N '' -t ed25519 -f client
-cp client.pub seed/home/.ssh/authorized_keys
-ssh-keygen -q -N '' -t ed25519 -f seed/ssh_host_ed25519_key
-printf 'zipline-lab %s\n' "$(<seed/ssh_host_ed25519_key.pub)" > known_hosts
 # Provide caches, not installed shims: Ansible runs the normal n and Corepack steps.
 node_version=$("$HOME/.local/bin/node" -p process.versions.node)
 [[ $node_version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
@@ -55,17 +59,6 @@ while read -r plugin commit; do
 done < plugins
 cp -a "$HOME/.pi/agent/install/releases/$pi/node_modules" seed/pi
 cp -a "$repo/pi/node_modules" seed/home/.dotfiles/pi/
-node --input-type=module - "$lib/../vm-pi.mts" <<'JS'
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
-const { piProfile } = await import(process.argv[2]);
-const { files, defaults } = piProfile(process.env.HOME);
-for (const [name, data] of Object.entries({ ...files, 'settings.json': JSON.stringify(defaults ?? {}) })) {
-  const path = `seed/home/.pi/agent/${name}`;
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, data);
-}
-JS
 # Only the trusted software templates. Never copy vms/, backups or broker state.
 (
     cd "$runtime"

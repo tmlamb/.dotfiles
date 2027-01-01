@@ -19,7 +19,7 @@ render_workspaces() {
             current = ($2 == ENVIRON["ZIPLINE_CURRENT_SESSION"])
             label = (current ? " \033[2m(current)\033[0m" : "")
             mode = ($4 == 1 || $5 ? "incomplete" : "host")
-            if ($7 != "") mode = "vm"
+            if ($7 != "") mode = ($5 ~ /"profile":"lab"/ ? "lab-vm" : "vm")
             if ($4 == 1 && $5 ~ /"kind":"directory"/ && $5 ~ /"policy":/) {
                 mode = mode ":read-write"
                 mode = mode ":" ($5 ~ /"agent":"off"/ ? "off" : "on")
@@ -66,7 +66,10 @@ workspace_footer() {
         return
     fi
     case $mode in
-        vm) printf '\033[1;32m🟢 Sandbox\033[0m  |  ctrl-x: close session  |  ctrl-alt-x: delete VM  |  ctrl-e: edit access configuration\n'; return ;;
+        vm|lab-vm)
+            if [[ $mode == lab-vm ]]; then workspace_footer lab | tr -d '\n'; else workspace_footer sandbox | tr -d '\n'; fi
+            printf '  |  ctrl-x: close session  |  ctrl-alt-x: delete VM  |  ctrl-e: edit access configuration\n'; return ;;
+        lab) printf '\033[1;36m🔵 Lab\033[0m\n'; return ;;
         sandbox)    printf '\033[1;32m🟢 Sandbox\033[0m\n'; return ;;
         host)
             printf '\033[1;31m🔴 Host\033[0m'
@@ -80,7 +83,8 @@ workspace_footer() {
     if [[ ${2:-} == cycle ]]; then
         case $mode in
             sandbox) mode=host ;;
-            host) mode=sandbox ;;
+            host) mode=lab ;;
+            lab) mode=sandbox ;;
             *) return 1 ;;
         esac
         printf '%s\n' "$mode" >"$ZIPLINE_SNAPSHOT.mode" || return 1

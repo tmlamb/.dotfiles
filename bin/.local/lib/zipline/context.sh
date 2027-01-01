@@ -246,7 +246,10 @@ pick_context_repos() {
         # shellcheck disable=SC2016
         refresh='+transform-footer(source "$ZIPLINE_PICKER"; workspace_footer dir)'
     fi
-    list_context_candidates "$dir" | WORKSPACES="$WORKSPACES" ZIPLINE_SCRIPT="$(realpath "$0")" ZIPLINE_CONTEXT_DIR="$dir" \
+    # Finish the Node manifest query before fzf takes over the terminal.
+    local rows
+    rows=$(list_context_candidates "$dir") || return 1
+    printf '%s' "$rows" | WORKSPACES="$WORKSPACES" ZIPLINE_SCRIPT="$(realpath "$0")" ZIPLINE_CONTEXT_DIR="$dir" \
         launch_fzf --multi --prompt='repos> ' --delimiter=$'\t' --with-nth=1 --id-nth=1 \
             --header='tab: select | ctrl-n: clone repository' --with-shell='bash -c' --bind="$bindings" \
             --bind="ctrl-n:execute($init; create_repo_flow clone-only)+clear-query+reload-sync($reload)$refresh"

@@ -14,6 +14,7 @@ import runtime from '../bin/.local/lib/zipline/runtime.json' with { type: 'json'
 import { parseRequest } from '../bin/.local/lib/zipline/request.mts';
 import { matchingContexts, parseScope, workspaceKey } from '../bin/.local/lib/zipline/shared/workspace.mts';
 import { windowPlan } from '../bin/.local/lib/zipline/host/windows.mts';
+import { homeLinks } from '../bin/.local/lib/zipline/lab/home-links.mts';
 import { candidates, inspect, inventory } from '../bin/.local/lib/zipline/storage/inventory.mts';
 import { bundleDigest } from '../bin/.local/lib/zipline/bundle.mts';
 
@@ -37,6 +38,38 @@ test('workspace keys match existing jq encoding for all supported scope shapes',
   }
   assert.equal(workspaceKey(scope), workspaceKey({ ...scope, selected: scope.context }));
   assert.notEqual(workspaceKey(directory), workspaceKey({ ...directory, policy: { ...directory.policy, agent: 'on' } }));
+});
+
+test('Lab home links use exact registered origins and reject ambiguous contexts', () => {
+  const dotfiles = { repo: 'tmlamb/.dotfiles', path: '/projects/custom/topic' };
+  const ansible = { repo: 'TMLAMB/ansible', path: '/projects/playbooks/topic' };
+  const sources = [dotfiles, ansible, { repo: 'other/.dotfiles', path: '/projects/dotfiles/dev' },
+    { repo: '', path: '/projects/ansible' }];
+  assert.deepEqual([...homeLinks(sources)], [['.dotfiles', dotfiles.path], ['ansible', ansible.path]]);
+  assert.equal(homeLinks(sources, {}).size, 0);
+  assert.throws(() => homeLinks([...sources, { ...dotfiles, path: '/projects/dotfiles/main' }]), /Multiple/);
+  for (const name of ['.ssh', '..', '.dotfiles/other', '/home/tom/ansible']) {
+    assert.throws(() => homeLinks(sources, { [dotfiles.repo]: name }), /Invalid/);
+  }
+});
+
+test('Lab uses the same source validation but never inherits Sandbox disks or grants', () => {
+  for (const input of [scope, directory]) {
+    const lab = { ...input, profile: 'lab' };
+    const raw = JSON.stringify(lab);
+    assert.notEqual(workspaceKey(input), workspaceKey(lab));
+    assert.deepEqual(parseScope(raw), lab);
+    assert.throws(() => parseScope(JSON.stringify({ ...input, profile: 'untrusted' })));
+    assert.equal(sessionDecision('workspace', '1', raw, input.selected, raw), 'mode');
+    assert.equal(sessionDecision('lab', '1', raw, input.selected, raw), 'reuse');
+    assert.equal(sessionDecision('lab', '1', JSON.stringify(input), input.selected, raw), 'mode');
+  }
+  const lab = { ...scope, profile: 'lab' };
+  const args = ['workspace', '--socket', '/run/test', '--session', '$1', '--scope', JSON.stringify(lab),
+    '--sources', JSON.stringify([lab.context, ...lab.worktrees].map(path => ({path, identity: 'id', repo: '', branch: null})))];
+  const disk = input => `/vms/${workspaceKey(input)}/root.ext4`;
+  assert.throws(() => parseRequest([...args, '--disk', disk(scope)]));
+  assert.equal(parseRequest([...args, '--disk', disk(lab)]).scope.profile, 'lab');
 });
 
 test('request types reject unexpected flags, unsafe paths, foreign sources and disk mismatches', () => {
@@ -114,6 +147,7 @@ test('session reuse requires matching mode, marker, and pinned scope', () => {
   assert.throws(() => decide('workspace', '1', ''), /incomplete/);
   const editor = (mode, port) => sessionEditor(['vm', 'none', mode, '', 'pi', port, '/projects']);
   assert.equal(editor('workspace', '65535'), 'nvim');
+  assert.equal(editor('lab', '3000'), 'nvim');
   assert.throws(() => editor('workspace', '65536'));
   assert.throws(() => editor('false', '3000'));
 });

@@ -1,0 +1,36 @@
+#!/usr/bin/bash
+# Arch guest only. systemd owns boot and shutdown; sandboxd owns SDK exec.
+set -euo pipefail
+modprobe virtio_net
+if grep -qw svm /proc/cpuinfo; then modprobe kvm_amd; else modprobe kvm_intel; fi
+udevadm settle --timeout=10
+mkdir -p /dev/virtio-ports /data /etc/gondolin /run/gondolin
+for port in /sys/class/virtio-ports/*; do
+    ln -sf "../${port##*/}" "/dev/virtio-ports/$(<"$port/name")"
+done
+# The 0.15 SDK appends gondolin.net=address,gateway,dns to its QEMU command line.
+for arg in $(</proc/cmdline); do
+    if [[ $arg == gondolin.net=* ]]; then
+        IFS=, read -r address gateway dns <<<"${arg#*=}"
+        ip link set eth0 up
+        ip address add "$address" dev eth0
+        ip route add default via "$gateway" dev eth0
+        printf 'nameserver %s\n' "${dns%%+*}" >/etc/resolv.conf
+    fi
+done
+sandboxfs --mount /data --rpc-path /dev/virtio-ports/virtio-fs &
+for ((i=0; i<200; i++)); do
+    if grep -q ' /data fuse.sandboxfs ' /proc/mounts; then
+        mount --bind /data/etc/gondolin /etc/gondolin
+        if [[ -s /etc/gondolin/mitm/ca.crt ]]; then
+            # Trust only this boot's proxy CA. Never update the persistent trust store.
+            cat /etc/ssl/certs/ca-certificates.crt /etc/gondolin/mitm/ca.crt >/run/gondolin/ca-certificates.crt
+            mount --bind /run/gondolin/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+        fi
+        ln -sfn /run/agent/pi-broker.sock /run/user/1000/pi-broker.sock
+        sandboxingress &
+        exec sandboxd
+    fi
+    sleep .05
+done
+exit 1

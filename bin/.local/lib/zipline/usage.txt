@@ -2,8 +2,9 @@ Usage: zipline [directory | command]
   (no arguments)   Pick a workspace (Ctrl-N clone, Ctrl-G new context)
                    Ctrl-E on a VM: blocked requests and live network permissions
                    Ctrl-E also edits the current context when available
-  lab [command]    Open Pi in the Arch Lab; see lab help for commands
-                   Inference and optional GitHub publishing apply to the entire Lab until detach
+                   Shift-Tab on projects: Sandbox / Host / Lab (Arch)
+  lab              Open the same picker with Lab preselected
+  lab install      Build the shared Arch template (once, before first Lab launch)
   --no-agent DIR   Open a development directory without Pi or the broker
   clone            Clone a repository and open its default worktree
   worktree         Select or add a worktree for the current or a chosen repo

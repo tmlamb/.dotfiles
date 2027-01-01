@@ -111,7 +111,10 @@ session_editors_clean() {
 
 setup_project_windows() {
     local name=$1 selected=$2 context=$3 server sid first backend=host
-    if [[ $ZIPLINE_SANDBOX == workspace ]]; then backend=vm; fi
+    case $ZIPLINE_SANDBOX in
+        workspace) backend=vm ;;
+        lab) backend=lab ;;
+    esac
     IFS=$'\t' read -r server sid first < <(tmux display-message -pt "$name:" $'#{socket_path}\t#{session_id}\t#{pane_id}') || die 'cannot identify session'
     zipline_query windows "$backend" "$server" "$sid" "$first" "$ZIPLINE_AGENT" "$ZIPLINE_EDITOR" \
         "$WORKSPACES" "$selected" "$context" "${4:-repository}" "${5:-null}" "$ZIPLINE_SANDBOX_FORWARD" || die 'cannot create session windows'
@@ -123,22 +126,24 @@ setup_context_windows() { setup_project_windows "$1" "$2" "$2"; }
 
 open_tmux_session() {
     local selected="$1" policy=null
-    local selected_name worktree context launch="${2:-sync}"
+    local selected_name worktree context launch="${2:-sync}" sandboxed=false
 
     [[ -d "$selected" ]] || die "selected directory does not exist: $selected"
 
     selected_name=$(session_name_for_dir "$selected") || die 'invalid session label'
+    if [[ $ZIPLINE_SANDBOX == lab ]]; then selected_name=lab-$selected_name; fi
+    if [[ $ZIPLINE_SANDBOX == workspace || $ZIPLINE_SANDBOX == lab ]]; then sandboxed=true; fi
     worktree=false
     context=false
     # Do not even run host Git discovery on the workspace launch path.
-    if [[ $ZIPLINE_SANDBOX == workspace ]]; then
+    if [[ $sandboxed == true ]]; then
         if [[ -f $selected/.git && -d ${selected%/*}/.bare ]]; then worktree=true; fi
     elif is_worktree_dir "$selected"; then
         worktree=true
     fi
     if is_context_dir "$selected"; then context=true; fi
 
-    if [[ $ZIPLINE_SANDBOX == workspace && $launch == directory ]]; then
+    if [[ $sandboxed == true && $launch == directory ]]; then
         if ! policy=$(/usr/bin/bash -p "$lib/vm-paths.sh" directory "$selected" "${3:-on}"); then
             printf 'Zipline: directory launch refused. No session was changed.\n' >&2
             dismiss_launch_error
@@ -147,7 +152,7 @@ open_tmux_session() {
     local target
     if ! target=$(session_id_for_name "$selected_name"); then
         local -a initial=()
-        if [[ $ZIPLINE_SANDBOX == workspace ]]; then
+        if [[ $sandboxed == true ]]; then
             [[ $worktree == true || $context == true || $launch == directory ]] || die 'invalid Zipline worktree or context'
             initial=(/usr/bin/sleep infinity)
         elif [[ "$launch" == sync ]]; then
@@ -169,7 +174,7 @@ open_tmux_session() {
                 setup_context_windows "$sid" "$selected" || die 'cannot configure context'
             elif [[ $worktree == true ]]; then
                 setup_worktree_windows "$sid" "$selected" || die 'cannot configure worktree'
-            elif [[ $ZIPLINE_SANDBOX == workspace && $launch == directory ]]; then
+            elif [[ $sandboxed == true && $launch == directory ]]; then
                 setup_project_windows "$sid" "$selected" '' directory "$policy" || die 'cannot configure directory'
             fi
             tmux set-option -ut "$sid" @zipline-initializing || die 'cannot finish session setup'

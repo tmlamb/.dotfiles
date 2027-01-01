@@ -1,0 +1,4 @@
+#!/usr/bin/bash -p
+# Gondolin 0.15.0 does not pass the Lab seccomp policy by default.
+exec /usr/bin/qemu-system-x86_64 \
+    -sandbox on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny "$@"

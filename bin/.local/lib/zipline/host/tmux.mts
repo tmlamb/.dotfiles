@@ -27,21 +27,22 @@ export function checkSession([socket, id, label, mode, root, selected, launch, p
   const marker = option('workspace'), raw = option('sandbox');
   const sandbox = !!raw || marker === '1';
   let expected = sandbox ? '' : tmux('display-message', '-pt', `${id}:`, '#{session_path}');
-  if (selected && sandbox && mode === 'workspace') {
-    if (launch === 'directory') expected = JSON.stringify(describe(root, selected, '', 'directory', policy));
+  if (selected && sandbox && (mode === 'workspace' || mode === 'lab')) {
+    const profile = mode === 'lab' ? 'lab' : '';
+    if (launch === 'directory') expected = JSON.stringify(describe(root, selected, '', 'directory', policy, profile));
     else {
       const all = contexts(root);
       const matches = all.filter(c => !c.archived && c.trees.has(selected));
       const context = all.some(c => c.path === selected) ? selected : matches.length === 1 ? matches[0].path : '';
-      expected = JSON.stringify(describe(root, selected, context));
+      expected = JSON.stringify(describe(root, selected, context, 'repository', 'null', profile));
     }
   }
   switch (sessionDecision(mode, marker, raw, selected, expected)) {
     case 'reuse': return;
     case 'scope': throw Error(`session ${label} has a different scope. Close it with Ctrl-X or select its session row.`);
     case 'mode': {
-      const requested = mode === 'workspace' ? 'Sandbox' : 'Host';
-      const existing = sandbox ? 'Sandbox' : 'Host';
+      const requested = mode === 'lab' ? 'Lab' : mode === 'workspace' ? 'Sandbox' : 'Host';
+      const existing = !sandbox ? 'Host' : JSON.parse(raw).profile === 'lab' ? 'Lab' : 'Sandbox';
       throw Error(`session mode conflict for ${label}\n\n  Requested: ${requested}\n  Running:   ${existing}\n\n` +
         `The running session was left unchanged.\nSelect its session row to reconnect in ${existing} mode.\n` +
         `To use ${requested}, save your work, close the session with Ctrl-X, then reopen it.`);

@@ -37,6 +37,7 @@ list_workspaces() {
 finish_workspace_picker() {
     case $(<"$ZIPLINE_SNAPSHOT.mode") in
         sandbox) ZIPLINE_SANDBOX=workspace ;;
+        lab) ZIPLINE_SANDBOX=lab ;;
         host) ZIPLINE_SANDBOX=false; ZIPLINE_SANDBOX_FORWARD='' ;;
         *) die 'invalid picker mode' ;;
     esac
@@ -54,7 +55,7 @@ pick_workspace() (
     trap 'rm -rf -- "$snapshot_dir"' EXIT
     ZIPLINE_SNAPSHOT="$snapshot_dir/order"
     list_workspaces >"$ZIPLINE_SNAPSHOT" || return 1
-    printf 'sandbox\n' >"$ZIPLINE_SNAPSHOT.mode" || die 'cannot initialize picker mode'
+    printf '%s\n' "${1:-sandbox}" >"$ZIPLINE_SNAPSHOT.mode" || die 'cannot initialize picker mode'
 
     local output session query='' header='ctrl-n: clone repository | ctrl-g: new context'
     local -a keys=(ctrl-n ctrl-g ctrl-x) picker_options=()
@@ -147,7 +148,7 @@ handle_selected_dir() {
     if [[ ${2:-} == picker ]]; then finish_workspace_picker; fi
     if [[ -n $context ]]; then
         open_tmux_session "$context"
-    elif [[ $ZIPLINE_SANDBOX == workspace ]]; then
+    elif [[ $ZIPLINE_SANDBOX == workspace || $ZIPLINE_SANDBOX == lab ]]; then
         # Discover the linked worktree without running project Git on the host.
         if root=$(find_project_root "$selected"); then
             local relative=${selected#"$root/"}

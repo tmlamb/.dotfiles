@@ -26,7 +26,7 @@ export function inspect(dir: string) {
   const modified = Number(disk?.mtimeMs ?? 0);
   return {
     name, id: name.slice(0, 12), generation, state, paths,
-    label: typeof label === 'string' ? JSON.stringify(label) : 'unknown',
+    label: typeof label === 'string' ? (meta.profile === 'lab' ? '[Lab] ' : '') + JSON.stringify(label) : 'unknown',
     branches: JSON.stringify([...new Set(branches)].sort().join(', ')),
     modified, used: Math.max(modified, typeof meta.lastUsed === 'number' && Number.isSafeInteger(meta.lastUsed) ? meta.lastUsed : 0),
     bytes: Number(disk?.blocks ?? 0) * 512,

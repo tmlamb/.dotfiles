@@ -17,9 +17,8 @@ function packet(ref = `refs/heads/${branch}`, oid = '1'.repeat(40), caps = 'repo
 }
 const valid = Buffer.from(`${packet()}0000PACK`);
 
-test('Lab and workspace grants use the same repo, branch, OID and credential boundaries', () => {
-  const lab = githubGrant('tmlamb/.dotfiles', 'dev');
-  assert.equal(lab.url, 'https://github.com/tmlamb/.dotfiles.git');
+test('workspace grants enforce repository, branch, OID and credential boundaries', () => {
+  assert.equal(githubGrant('fixture/.dotfiles', branch).url, 'https://github.com/fixture/.dotfiles.git');
   for (const repo of ['owner/..', 'owner/repo?token', 'other@github.com/repo', 'owner/repo/sub']) {
     assert.throws(() => githubGrant(repo, 'dev'));
   }
@@ -27,10 +26,10 @@ test('Lab and workspace grants use the same repo, branch, OID and credential bou
     assert.throws(() => githubGrant('owner/repo', invalid));
   }
   const zero = '0'.repeat(40), oid = 'a'.repeat(40);
-  assert.ok(allowsUpdate(lab, 'refs/heads/dev', zero, oid));
-  for (const [ref, old, head] of [['refs/heads/main', zero, oid], ['refs/tags/dev', zero, oid],
-    [lab.ref, 'invalid', oid], [lab.ref, oid, zero], [lab.ref, oid, 'HEAD']]) {
-    assert.equal(allowsUpdate(lab, ref, old, head), false);
+  assert.ok(allowsUpdate(grant, Buffer.from(grant.ref), zero, oid));
+  for (const [ref, old, head] of [['refs/heads/main', zero, oid], [`refs/tags/${branch}`, zero, oid],
+    [grant.ref, 'invalid', oid], [grant.ref, oid, zero], [grant.ref, oid, 'HEAD']]) {
+    assert.equal(allowsUpdate(grant, Buffer.from(ref), old, head), false);
   }
   for (const credential of ['', 'secret\n', 'two tokens']) assert.throws(() => gitAuthorization(credential));
 });

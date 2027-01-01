@@ -1,0 +1,43 @@
+#!/usr/bin/bash
+# Only on an unpublished copy of the Arch template, as the guest user.
+set -euo pipefail
+[[ -f /etc/zipline-lab && $HOME == /home/tom && $EUID == 1000 ]]
+name=$1 tree=$2
+[[ $name == .dotfiles || $name == ansible ]]
+seed=$HOME/$name
+[[ -d $seed/.git && ! -L $seed && -d $tree/.git && $(realpath -e -- "$tree") == "$tree" ]]
+[[ $tree == "$HOME/"* && $tree != "$seed" && $tree != "$seed/"* ]]
+remotes=$(git -C "$seed" remote)
+changes=$(git -C "$seed" status --porcelain)
+[[ -z $remotes && -z $changes ]] || { echo "Lab seed is not pristine: $name" >&2; exit 1; }
+
+# Stow canonicalizes its source directory. Remove the template's links before
+# changing the root, then plan all packages together, including new files.
+# Never execute a branch's installer or read ambient .stowrc options.
+packages=(bin tmux zsh personal nvim)
+scratch=$(mktemp -d "$HOME/.lab-seed.XXXXXXXX")
+cd "$scratch"
+links() {
+    env -i HOME="$scratch" PATH=/usr/bin /usr/bin/stow --dir="$seed" --target="$HOME" --no-folding \
+        '--ignore=(^|/)\.(env(\..*)?|npmrc|netrc|ssh|gnupg)' '--ignore=(^|/)\.local/state/sandbox' \
+        "$1" "${packages[@]}"
+}
+if [[ $name == .dotfiles ]]; then
+    for package in "${packages[@]}"; do
+        [[ -d $tree/$package && ! -L $tree/$package ]] || { echo "Missing Lab Stow package: $package" >&2; exit 1; }
+    done
+    # Git imports omit ignored dependencies. Reuse only the guest's staged cache.
+    if [[ -d $seed/pi/node_modules && -d $tree/pi && ! -L $tree/pi &&
+          ! -e $tree/pi/node_modules && ! -L $tree/pi/node_modules ]]; then
+        mv -T -- "$seed/pi/node_modules" "$tree/pi/node_modules"
+    fi
+    links --delete
+fi
+mv -T -- "$seed" "$scratch/original"
+ln -sT -- "$tree" "$seed"
+if [[ $name == .dotfiles ]]; then
+    links --stow
+    [[ -x $HOME/.local/scripts/zipline && $HOME/.local/scripts/zipline -ef $tree/bin/.local/scripts/zipline ]]
+fi
+cd "$HOME"
+rm -rf -- "$scratch"

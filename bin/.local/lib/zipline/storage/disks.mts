@@ -66,6 +66,7 @@ export function toggleProfile(dir: string, bundle: string) {
   }
   const { state } = diskSnapshot(dir);
   if (state.kind !== 'ready' || workspaceKey(state.metadata) !== basename(dir)) throw Error('profile requires a compatible disk');
+  if (state.metadata.profile === 'lab') throw Error('Lab uses the editable guest Stow checkout, not an Alpine profile bundle');
   if (!stat(bundle)?.size) throw Error('run vm.sh build-profile first');
   writeFileSync(marker, '', { flag: 'wx', mode: 0o600 });
   return 'Zipline: will refresh the managed guest profile offline at next launch.';

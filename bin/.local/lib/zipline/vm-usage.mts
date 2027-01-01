@@ -10,7 +10,8 @@ export async function gitSummary(vm: Guest, scope: Scope) {
   const trees = scope.kind === 'directory' ? [scope.selected] : scope.worktrees;
   if (!trees?.length) return null;
   try {
-    const result = await vm.exec(['bash', '-ec', inspect, 'status', ...trees], {
+    const user = scope.profile === 'lab' ? ['runuser', '-u', 'tom', '--'] : [];
+    const result = await vm.exec([...user, 'bash', '-ec', inspect, 'status', ...trees], {
       signal: AbortSignal.timeout(2500), stderr: 'ignore',
     });
     if (!result.ok) return null;

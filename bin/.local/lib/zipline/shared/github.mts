@@ -1,4 +1,4 @@
-// Host policy shared by Gondolin's smart-HTTP proxy and the Lab's Git client.
+// Host policy for Gondolin's smart-HTTP proxy.
 // Callers supply a trusted grant, never a guest-selected URL or credential.
 export interface GitHubGrant {
   readonly url: string;
@@ -16,10 +16,10 @@ export function githubGrant(repo: string, branch: string | null): GitHubGrant {
 }
 
 // Creation uses a zero old OID. Deletion, tags and all other refs are denied.
-// An exact old OID is a lease, not proof of ancestry. The Lab checks ancestry
-// separately; normal workspaces rely on the upstream repository's rulesets.
-export function allowsUpdate(grant: GitHubGrant, ref: string | Buffer, old: string, head: string) {
-  const matches = typeof ref === 'string' ? ref === grant.ref : ref.equals(Buffer.from(grant.ref));
+// An exact old OID is a lease, not proof of ancestry. Enforce fast-forward
+// updates with the upstream repository's rulesets.
+export function allowsUpdate(grant: GitHubGrant, ref: Buffer, old: string, head: string) {
+  const matches = ref.equals(Buffer.from(grant.ref));
   return matches && /^[0-9a-f]{40}$/.test(old) && /^[0-9a-f]{40}$/.test(head) && !/^0+$/.test(head);
 }
 

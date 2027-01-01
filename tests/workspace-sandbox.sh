@@ -50,10 +50,11 @@ printf '%s\n' 'ZIPLINE_ROOTS=("$XDG_CONFIG_HOME/../roots")' 'ZIPLINE_SANDBOX=fal
     sandbox_footer=$'Shift-Tab: toggle sandbox isolation  |  \033[1;32m🟢 Sandbox\033[0m'
     [[ $(workspace_footer dir) == "$sandbox_footer" ]]
     [[ $(workspace_footer dir cycle) == $'Shift-Tab: toggle sandbox isolation  |  \033[1;31m🔴 Host\033[0m' ]]
+    [[ $(workspace_footer dir cycle) == $'Shift-Tab: toggle sandbox isolation  |  \033[1;36m🔵 Lab\033[0m' ]]
     [[ $(workspace_footer dir cycle) == "$sandbox_footer" ]]
 )
 tabs=()
-for expected in '🟢 Sandbox workspace' '🔴 Host false' '🟢 Sandbox workspace'; do
+for expected in '🟢 Sandbox workspace' '🔴 Host false' '🔵 Lab lab' '🟢 Sandbox workspace'; do
     label=${expected% *}
     picker=$(tmux new-window -dP -F '#{pane_id}' -t bootstrap /usr/bin/env -u TMUX_PANE FZF_DEFAULT_OPTS='' "$lib/../../scripts/zipline")
     for _ in {1..60}; do
@@ -107,24 +108,41 @@ picker_screen ']> picker-repo' '🟢 Sandbox'
 tmux send-keys -t "$picker" BTab Enter
 picker_screen 'picker-repo worktree>' '🔴 Host'
 tmux send-keys -t "$picker" BTab C-n
-picker_screen 'picker-repo branch>' '🟢 Sandbox'
+picker_screen 'picker-repo branch>' '🔵 Lab'
 tmux send-keys -t "$picker" BTab C-n
-picker_screen 'new branch name:' '🔴 Host'
+picker_screen 'new branch name:' '🟢 Sandbox'
 tmux send-keys -t "$picker" feature/test BTab Enter
-picker_screen 'worktree dir [feature-test]:' '🟢 Sandbox'
+picker_screen 'worktree dir [feature-test]:' '🔴 Host'
 tmux send-keys -t "$picker" BTab Enter
 wait_for "$picker" "$fixture/config/picked"
-[[ $(<"$fixture/config/picked") == false:feature-test ]]
+[[ $(<"$fixture/config/picked") == lab:feature-test ]]
 rm "$fixture/config/picked"
-# Ctrl-G keeps mode and multi-selection across a nested custom clone.
+# Isolate both clone flows from the user's repository cache.
 mkdir -p "$fixture/config/repos/first/.bare" "$fixture/config/repos/other/.bare"
 cat >>"$fixture/config/zipline/config" <<'EOF'
 ZIPLINE_WORKSPACES=$XDG_CONFIG_HOME/repos
+XDG_CACHE_HOME=$XDG_CONFIG_HOME/cache
 gh() { return 1; }
-repo_cache_lines() { :; }
 setup_bare_repo() { mkdir -p "$2/.bare"; echo "$2/main"; }
 save_context() { echo "$2" >"$XDG_CONFIG_HOME/context.json"; }
 EOF
+# Use the real Node cache reader: a concurrent exit can turn tty echo back on
+# and leave arrow keys in the query instead of moving the selection.
+mkdir -p "$fixture/config/cache/zipline"
+cache=$fixture/config/cache/zipline/repos.json
+jq -n '["one", "two"] | map({name: ., full_name: ("tmlamb/" + .), source: "user:tmlamb", ssh_url: ("git@github.com:tmlamb/" + . + ".git")})' >"$cache"
+picker=$(tmux new-window -dP -F '#{pane_id}' -t bootstrap /usr/bin/env -u TMUX_PANE FZF_DEFAULT_OPTS='' "$lib/../../scripts/zipline")
+for _ in {1..60}; do
+    [[ $(tmux capture-pane -pt "$picker") == *'workspace ['* ]] && break
+    sleep .05
+done
+tmux send-keys -t "$picker" C-n
+picker_screen 'tmlamb/two' '🟢 Sandbox'
+tmux send-keys -t "$picker" Up BTab Enter
+picker_screen 'directory name [two]:' '🔴 Host'
+tmux send-keys -t "$picker" Escape
+rm "$cache"
+# Ctrl-G keeps mode and multi-selection across a nested custom clone.
 picker=$(tmux new-window -dP -F '#{pane_id}' -t bootstrap /usr/bin/env -u TMUX_PANE FZF_DEFAULT_OPTS='' "$lib/../../scripts/zipline")
 for _ in {1..60}; do
     [[ $(tmux capture-pane -pt "$picker") == *'workspace ['* ]] && break
@@ -135,26 +153,26 @@ picker_screen ']> picker-repo' '🟢 Sandbox'
 tmux send-keys -t "$picker" BTab C-g
 picker_screen 'context directory:' '🔴 Host'
 tmux send-keys -t "$picker" shared BTab Enter
-picker_screen 'tab: select' '🟢 Sandbox'
+picker_screen 'tab: select' '🔵 Lab'
 tmux send-keys -t "$picker" first
-picker_screen 'repos> first' '🟢 Sandbox'
+picker_screen 'repos> first' '🔵 Lab'
 tmux send-keys -t "$picker" Tab BTab C-n
-picker_screen 'repo>' '🔴 Host'
+picker_screen 'repo>' '🟢 Sandbox'
 tmux send-keys -t "$picker" C-n
-picker_screen 'full repository URL:' '🔴 Host'
+picker_screen 'full repository URL:' '🟢 Sandbox'
 tmux send-keys -t "$picker" https://example.invalid/new.git BTab Enter
-picker_screen 'directory name [new]:' '🟢 Sandbox'
+picker_screen 'directory name [new]:' '🔴 Host'
 tmux send-keys -t "$picker" Enter
-picker_screen 'tab: select' '🟢 Sandbox'
+picker_screen 'tab: select' '🔴 Host'
 tmux send-keys -t "$picker" new
 # reload-sync can still be reading when the query first appears.
-picker_screen 'repos> new' '🟢 Sandbox'
-picker_screen '1/3 (1)' '🟢 Sandbox'
+picker_screen 'repos> new' '🔴 Host'
+picker_screen '1/3 (1)' '🔴 Host'
 tmux send-keys -t "$picker" Tab Enter
-picker_screen 'branch for all repositories [shared]:' '🟢 Sandbox'
+picker_screen 'branch for all repositories [shared]:' '🔴 Host'
 tmux send-keys -t "$picker" BTab Enter
 wait_for "$picker" "$fixture/config/picked"
-[[ $(<"$fixture/config/picked") == false:shared ]]
+[[ $(<"$fixture/config/picked") == lab:shared ]]
 jq -e '.branch == "shared" and ([.repos[].repo_root | split("/")[-1]] | sort) == ["first", "new"]' "$fixture/config/context.json" >/dev/null
 rm "$fixture/config/picked"
 # Top-level Ctrl-N launches with the final selection, not the initial one.
@@ -168,12 +186,12 @@ picker_screen ']> picker-repo' '🟢 Sandbox'
 tmux send-keys -t "$picker" BTab C-n
 picker_screen 'repo>' '🔴 Host'
 tmux send-keys -t "$picker" BTab C-n
-picker_screen 'full repository URL:' '🟢 Sandbox'
+picker_screen 'full repository URL:' '🔵 Lab'
 tmux send-keys -t "$picker" https://example.invalid/solo.git BTab Enter
-picker_screen 'directory name [solo]:' '🔴 Host'
+picker_screen 'directory name [solo]:' '🟢 Sandbox'
 tmux send-keys -t "$picker" BTab Enter
 wait_for "$picker" "$fixture/config/picked"
-[[ $(<"$fixture/config/picked") == workspace:main ]]
+[[ $(<"$fixture/config/picked") == false:main ]]
 rm "$fixture/config/picked"
 mv "$fixture/config/before-worktree" "$fixture/config/zipline/config"
 mkdir "$fixture/roots/picker-target"

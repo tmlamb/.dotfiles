@@ -5,7 +5,10 @@ open_worktree() {
     if [[ -z "$root" ]]; then
         root=$(find_project_root "$(pwd -P)") || root=$(select_repo_root) || return 0
     fi
-    output=$(list_worktrees "$root" | launch_fzf --prompt="${root##*/} worktree> " \
+    # Finish the Node Git adapter before fzf takes ownership of the terminal.
+    local rows
+    rows=$(list_worktrees "$root") || return 1
+    output=$(printf '%s' "$rows" | launch_fzf --prompt="${root##*/} worktree> " \
         --delimiter=$'\t' --with-nth=1,3 --expect=ctrl-n --header='ctrl-n: add worktree' || true)
     [[ -n "$output" ]] || return 0
     parse_fzf_output "$output" ctrl-n
@@ -58,7 +61,9 @@ choose_branch_for_repo() {
     while IFS=$'\t' read -r name path branch; do
         [[ -n "$branch" ]] && checked_out["$branch"]=$path
     done < <(list_worktrees "$root")
-    output=$(list_branches "$root" | while IFS= read -r branch; do
+    local branches
+    branches=$(list_branches "$root") || return 1
+    output=$(printf '%s\n' "$branches" | while IFS= read -r branch; do
         printf '%s\t%s\n' "$branch" "${checked_out[$branch]:-}"
     done | launch_fzf --prompt="${root##*/} branch> " --expect=ctrl-n --header='ctrl-n: create branch from default branch' || true)
     [[ -n "$output" ]] || return 0

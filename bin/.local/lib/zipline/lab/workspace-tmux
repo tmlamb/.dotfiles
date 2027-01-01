@@ -1,0 +1,47 @@
+#!/usr/bin/bash
+# Runs as tom in Arch, never on the workstation. Use the guest's default
+# server and Stow-linked config so Ctrl-F runs the editable guest launcher.
+set -euo pipefail
+agent=$1 editor=$2 focus=$3 workspace=$5
+mapfile -t plan < <(jq -r '.[]' <<<"$4")
+set -- "${plan[@]}"
+channel=${ZIPLINE_VM_EVENTS:-}
+unset ZIPLINE_VM_EVENTS
+# Guest tmux shows the workspace; the host owns the escape shortcut.
+export ZIPLINE_TMUX_STATUS=1
+panes=()
+while (( $# )); do
+    role=$1 cwd=$2 label=$3
+    shift 3
+    if (( ${#panes[@]} == 0 )); then
+        create=(new-session -s lab)
+    else
+        create=(new-window -t lab:)
+    fi
+    case $role in
+        agent)
+            label=$agent
+            command=(/usr/bin/env "ZIPLINE_VM_EVENTS=$channel" "$agent") ;;
+        editor)
+            # shellcheck disable=SC2016 # The editor pane expands its own argv.
+            command=(/usr/bin/bash -c '"$1" . && exec zsh -i -o ignoreeof' editor "$editor") ;;
+        shell) command=(/usr/bin/zsh -i -o ignoreeof) ;;
+        *) exit 1 ;;
+    esac
+    if [[ -n $label ]]; then create+=(-n "${label//#/##}"); fi
+    pane=$(tmux "${create[@]}" -dP -F '#{pane_id}' -c "${cwd//#/##}" -- "${command[@]}")
+    panes+=("$pane")
+    if [[ $role == agent && $agent == pi ]]; then tmux set-option -pt "$pane" @zipline-pi 1; fi
+done
+# Keep the policy-aware format for nested clients. Existing guest Zsh and
+# Neovim check for this marker before suppressing their inline fallback.
+tmux set-option -t lab: @zipline-inner-status "$(tmux show-options -gv status-right)"
+tmux set-option -t lab: @zipline-lab-name "$workspace"
+tmux set-option -t lab: status-right '#{?#{@zipline-policy},#{E:@zipline-inner-status},#[fg=blue]🔵 Lab#[default] #{@zipline-lab-name}}'
+tmux select-window -t "${panes[focus]}"
+# Detaching the inner client must not tear down the VM or lose unsaved buffers.
+while true; do
+    tmux attach-session
+    tmux has-session 2>/dev/null || exit 0
+    read -rp 'Guest tmux detached. Enter to reattach, Ctrl-] for host picker. ' _ || exit 1
+done

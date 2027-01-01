@@ -1,7 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { defaults, files } = JSON.parse(fs.readFileSync(0, 'utf8'));
-const agent = '/root/.pi/agent';
+const agent = path.join(require('node:os').homedir(), '.pi/agent');
 fs.mkdirSync(agent, { recursive: true });
 for (const [name, text] of Object.entries(files)) {
   const target = '/run/agent/' + name;

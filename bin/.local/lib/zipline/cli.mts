@@ -15,7 +15,11 @@ function shell(file: 'host.sh' | 'vm.sh', ...args: string[]) {
 
 function main([cmd = '', ...args]: string[]) {
   if (cmd === 'lab') {
-    return replace('/usr/bin/python', ['-IB', join(import.meta.dirname, 'lab/main.py'), ...args]);
+    if (!args.length) return shell('host.sh', 'picker', 'lab');
+    if (args.length === 1 && args[0] === 'install') {
+      return replace('/usr/bin/python', ['-IB', join(import.meta.dirname, 'lab/workspace.py')]);
+    }
+    throw Error('Use zl lab to pick a Lab workspace or zl lab install to build its template. See zl help for workspace commands.');
   }
   if (cmd === 'vm-list' || cmd === 'vm-backups') {
     if (args.length) throw new Error(usage());

@@ -59,7 +59,7 @@ repo_cache_lines() {
 }
 
 choose_repo() {
-    local output line repo_url repo_name
+    local rows output line repo_url repo_name
 
     # Keep custom URLs available without installing or signing into GitHub CLI.
     if [[ ! -s "$REPO_CACHE" ]] && gh auth status >/dev/null 2>&1; then
@@ -67,7 +67,10 @@ choose_repo() {
     fi
 
     while true; do
-        output=$(repo_cache_lines | launch_fzf \
+        # Node restores tty settings on exit, even when only stderr is a tty.
+        # Finish the query before fzf switches to raw input, including on refresh.
+        rows=$(repo_cache_lines) || return 1
+        output=$(printf '%s' "$rows" | launch_fzf \
             --prompt='repo> ' \
             --delimiter=$'\t' \
             --with-nth=1 \

@@ -68,9 +68,10 @@ vm_digest() (
 vm_backups() { zipline_query backups "$root/vm-backups"; }
 
 vm_saved() {
-    local action=$1 id=${2-} selection dir key
+    local action=$1 id=${2-} rows selection dir key
     if [[ -z $id ]]; then
-        selection=$(vm_backups | fzf --header-lines=1 --prompt='Restore backup > ') || exit 1
+        rows=$(vm_backups) || exit 1
+        selection=$(fzf --header-lines=1 --prompt='Restore backup > ' <<<"$rows") || exit 1
         id=${selection%% *}
     fi
     dir=$(zipline_query resolve-disk "$root/vm-backups" "$id" backup) || return 1
@@ -169,9 +170,10 @@ vm_reset() {
 }
 
 vm_manage() {
-    local action=$1 id=${2-} selection
+    local action=$1 id=${2-} rows selection
     if [[ -z $id ]]; then
-        selection=$(vm_list | fzf --header-lines=1 --prompt="VM $action > ") || exit 1
+        rows=$(vm_list) || exit 1
+        selection=$(fzf --header-lines=1 --prompt="VM $action > " <<<"$rows") || exit 1
         id=${selection%% *}
     fi
     local dir

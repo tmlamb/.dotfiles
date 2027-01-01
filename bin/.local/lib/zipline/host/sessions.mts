@@ -10,7 +10,7 @@ function owned(path: string, parent?: string) {
       (parent && dirname(path) !== parent)) throw Error(`unsafe workspace path: ${path}`);
 }
 
-export function describe(workspaces: string, selected: string, context: string, kind = 'repository', raw = 'null') {
+export function describe(workspaces: string, selected: string, context: string, kind = 'repository', raw = 'null', profile = '') {
   let worktrees: string[] = [];
   if (kind === 'directory') {
     if (!selected.startsWith(`${process.env.HOME}/`)) throw Error('invalid directory scope');
@@ -26,7 +26,7 @@ export function describe(workspaces: string, selected: string, context: string, 
     worktrees = [selected];
   }
   return parseScope(JSON.stringify({ workspaces, selected, context, worktrees, backend: 'vm',
-    ...(kind === 'directory' ? { kind, policy: JSON.parse(raw) } : {}) }));
+    ...(profile ? { profile } : {}), ...(kind === 'directory' ? { kind, policy: JSON.parse(raw) } : {}) }));
 }
 
 export function sessionDecision(mode: string, marker: string, raw: string, selected: string, expected: string) {
@@ -34,7 +34,8 @@ export function sessionDecision(mode: string, marker: string, raw: string, selec
   const scope: unknown = raw ? JSON.parse(raw) : null;
   if (sandbox && (marker !== '1' || !record(scope) || scope.backend !== 'vm'))
     throw Error('incomplete sandbox session; close and recreate it');
-  if ((mode === 'workspace') !== sandbox) return 'mode';
+  const actual = !sandbox ? 'false' : record(scope) && scope.profile === 'lab' ? 'lab' : 'workspace';
+  if (mode !== actual) return 'mode';
   if (!selected) return 'reuse';
   if (!sandbox) return selected === expected ? 'reuse' : 'scope';
   if (!record(scope) || (scope.network !== undefined && scope.network !== 'none')) return 'scope';

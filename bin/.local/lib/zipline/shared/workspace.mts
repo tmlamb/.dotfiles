@@ -14,6 +14,7 @@ function absolute(value: unknown): value is string {
 
 interface CommonScope {
   backend: 'vm';
+  profile?: 'lab';
   workspaces: string;
   selected: string;
   context: string;
@@ -32,7 +33,8 @@ export interface Source { path: string; identity: string; repo: string; branch: 
 // format separately before using any of it to construct a VM or select a disk.
 export function parseScope(raw: string): Scope {
   const s: unknown = JSON.parse(raw);
-  if (!record(s) || s.backend !== 'vm' || 'network' in s || !absolute(s.workspaces) || !absolute(s.selected) ||
+  if (!record(s) || s.backend !== 'vm' || (s.profile !== undefined && s.profile !== 'lab') ||
+      'network' in s || !absolute(s.workspaces) || !absolute(s.selected) ||
       !(s.context === '' || absolute(s.context)) || !Array.isArray(s.worktrees) || !s.worktrees.every(absolute)) {
     throw new Error('Invalid workspace scope');
   }
@@ -66,7 +68,9 @@ export function workspaceKey(scope: unknown): string {
   if (p != null && (!record(p) || Object.values(p).some(value => value !== null && typeof value === 'object')))
     throw Error('invalid workspace policy');
   const policy = p == null ? null : Object.fromEntries(Object.keys(p).sort().map(key => [key, p[key]]));
-  const id = { policy, root: scope.context || scope.selected, worktrees: scope.worktrees };
+  // Preserve every existing Alpine key. Lab disks and saved grants never alias them.
+  if (scope.profile !== undefined && scope.profile !== 'lab') throw Error('invalid VM profile');
+  const id = { policy, profile: scope.profile, root: scope.context || scope.selected, worktrees: scope.worktrees };
   return createHash('sha256').update(JSON.stringify(id) + '\n').digest('hex');
 }
 

@@ -16,7 +16,7 @@ async function dispatch([action, ...args]: string[]) {
     case 'editor': return console.log((await import('./shared/config.mts')).sessionEditor(args));
     case 'session': return (await import('./host/tmux.mts')).checkSession(args);
     case 'close': return (await import('./host/tmux.mts')).closeSession(path, arg);
-    case 'describe': return json((await import('./host/sessions.mts')).describe(path, arg, rest[0], rest[1], rest[2]));
+    case 'describe': return json((await import('./host/sessions.mts')).describe(path, arg, rest[0], rest[1], rest[2], rest[3]));
     case 'validate': {
       const policy = (await import('./host/paths.mts')).validate(path, path === 'directory' ? [arg] : [arg, ...rest], rest[0]);
       if (policy) json(policy);
