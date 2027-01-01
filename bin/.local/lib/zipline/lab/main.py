@@ -197,7 +197,8 @@ def terminal(directory, broker):
         tmux new-window -t lab: -n pi -c "$PWD" -e ZIPLINE_VM=1 -e ZIPLINE_TMUX_STATUS=1 "$HOME/.local/bin/pi"
         tmux set-window-option -t lab: automatic-rename off
     fi
-    exec tmux attach-session -t '=lab'
+    # The SSH login may lack locale variables even when the pane has LANG.
+    exec tmux -u attach-session -t '=lab'
     '''
     env = {'HOME': str(HOME), 'PATH': '/usr/bin', 'LANG': 'C.UTF-8',
            'TERM': os.environ.get('TERM', 'xterm-256color')}
