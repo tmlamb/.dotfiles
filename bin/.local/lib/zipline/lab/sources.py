@@ -121,6 +121,6 @@ def prepare(stage, hard):
         base = main if hard or not dev else dev
         print(f'{repo}: dev from upstream {"main" if hard or not dev else "dev"} {base}', flush=True)
         checkout(root, stage / 'seed/home' / repo, repo, base, dev)
-        state[repo] = dict(base=base, expected=dev, hard=hard)
+        state[repo] = dict(base=base, expected=dev)
     (stage / 'sources.json').write_text(json.dumps(state))
     (stage / 'seed/revision').write_text(state['.dotfiles']['base'] + '\n')

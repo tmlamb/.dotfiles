@@ -12,7 +12,7 @@ COMMIT = re.compile(rb'tree ([a-f0-9]{40})\nparent ([a-f0-9]{40})\nauthor ' + ID
 
 def validate(root, repo, base, commits):
     # Preserve exact IDs and excluded paths. Never trust guest claims about
-    # ancestry: every tree must be reproducible from the pinned parent.
+    # ancestry: every tree must be reproducible from the host-verified base.
     if not isinstance(commits, list) or len(commits) > 100:
         raise ValueError('At most 100 commits per push')
     parent = base
@@ -21,7 +21,7 @@ def validate(root, repo, base, commits):
         raw = b64decode(encoded, validate=True)
         header = COMMIT.fullmatch(raw)
         if not header or header[2].decode() != parent:
-            raise ValueError('Expected linear, unsigned commits on the pinned base')
+            raise ValueError('Expected linear, unsigned commits on the upstream base')
         index = bytearray()
         if len(changes) > 1000:
             raise ValueError('Too many changed files')

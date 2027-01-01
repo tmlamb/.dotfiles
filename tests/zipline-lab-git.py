@@ -145,6 +145,48 @@ class LabGit(unittest.TestCase):
         self.run_guest('git', 'push', '--force-with-lease', 'origin', 'dev')
         self.assertEqual(git(self.remote, 'rev-parse', 'dev').strip(), head)
 
+    def test_fetch_rebase_push_after_upstream_change(self):
+        self.upstream_dev()
+        self.install()
+        self.change()
+        (self.src / 'docs').mkdir()
+        (self.src / 'docs/upstream.md').write_text('keep me')
+        git(self.src, 'add', '.')
+        git(self.src, 'commit', '-qm', 'upstream update')
+        git(self.src, 'push', str(self.remote), 'HEAD:dev')
+        self.run_guest('git', 'fetch', 'origin', 'dev')
+        self.run_guest('git', 'push', 'origin', 'dev', fail=True)
+        self.run_guest('git', 'rebase', '--onto', 'origin/dev', 'lab-base', 'dev')
+        self.run_guest('git', 'push', 'origin', 'dev')
+        self.assertEqual(git(self.remote, 'rev-parse', 'dev^'), git(self.src, 'rev-parse', 'HEAD'))
+        self.assertEqual(git(self.remote, 'show', 'dev:docs/upstream.md'), b'keep me')
+        self.assertEqual(git(self.remote, 'show', 'dev:README.md'), b'guest\n')
+        self.run_guest('gh', 'pr', 'create', '-t', 'Rebased')
+
+    def test_upstream_moves_during_validation(self):
+        self.upstream_dev()
+        self.install()
+        self.change()
+
+        def advance(*_):
+            git(self.src, 'commit', '--allow-empty', '-qm', 'racing writer')
+            git(self.src, 'push', str(self.remote), 'HEAD:dev')
+
+        self.scan.side_effect = advance
+        self.run_guest('git', 'push', 'origin', 'dev', fail=True)
+        self.scan.assert_called_once()
+        self.assertEqual(git(self.remote, 'rev-parse', 'dev'), git(self.src, 'rev-parse', 'HEAD'))
+
+    def test_host_rejects_stale_or_unleased_replacement(self):
+        self.install()
+        dev = self.upstream_dev().decode()
+        change = dict(repo='.dotfiles', op='push', ref='refs/heads/dev', old=dev,
+                      base=self.main, head=self.main, commits=[])
+        for override in ({}, {'old': ''}, {'lease': self.main}, {'lease': dev, 'base': 'HEAD'}):
+            with tempfile.TemporaryDirectory() as tmp, self.assertRaises(ValueError):
+                bridge.handle(self.guest, Path(tmp), change | override)
+        self.assertEqual(git(self.remote, 'rev-parse', 'dev').strip().decode(), dev)
+
     def test_stale_lease_and_denials(self):
         self.install()
         self.change()
@@ -157,8 +199,13 @@ class LabGit(unittest.TestCase):
         self.scan.side_effect = None
         old = self.upstream_dev()
         self.run_guest('git', 'fetch', 'origin', 'dev')
+        git(self.src, 'commit', '--allow-empty', '-qm', 'concurrent update')
+        git(self.src, 'push', str(self.remote), 'HEAD:dev')
         self.run_guest('git', 'push', '--force-with-lease', 'origin', 'dev', fail=True)
-        self.assertEqual(git(self.remote, 'rev-parse', 'dev').strip(), old)
+        self.assertEqual(git(self.remote, 'rev-parse', 'dev^').strip(), old)
+        self.run_guest('git', 'fetch', 'origin', 'dev')
+        self.run_guest('git', 'push', '--force-with-lease', 'origin', 'dev')
+        self.assertEqual(git(self.remote, 'rev-parse', 'dev'), git(self.work, 'rev-parse', 'HEAD'))
         self.assertEqual(git(self.remote, 'rev-parse', 'main').strip(), self.main.encode())
         for request in (dict(repo='other', op='list'), dict(repo='ansible', op='merge'),
                         dict(repo='ansible', op='fetch', oid='HEAD:.ssh/key')):
