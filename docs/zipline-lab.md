@@ -95,7 +95,16 @@ gh pr create --base main --head dev -t 'Title' -b 'Summary and tests'
 # Optional: gh pr edit -b 'Updated test results'
 ```
 
-After `reset --hard`, if an old divergent remote `dev` exists, check for work to preserve before `git fetch origin dev` and `git push --force-with-lease origin dev`. The host pins the expected tip at reset and after each push. A concurrent upstream change is refused even after fetching. Plain force pushes cannot override the host lease. A stale restored snapshot may require saving work and resetting. After merging, prefer `reset --hard` or deletion of merged `dev` branches, especially after a squash merge.
+If GitHub's `dev` advances, fetch and replay only your unpublished commits. No Lab reset is needed. Fetch supplies shallow snapshots, so specify the old base explicitly rather than relying on Git to find a common ancestor. For example, when `origin/dev` still points to the last published commit on your local branch:
+
+```sh
+old=$(git rev-parse origin/dev)
+git fetch origin dev
+git rebase --onto origin/dev "$old" dev
+git push origin dev
+```
+
+If you already fetched, use the actual parent of your first unpublished commit instead of `origin/dev` for `old`. If `dev` does not exist, base new work on current `main`. To intentionally replace a divergent `dev` with work based on current `main`, fetch both tips, review what would be lost, then use `git push --force-with-lease origin dev`. Plain force pushes are refused. The host checks the live tips and the final push rejects a concurrent change to `dev`.
 
 Review and merge manually on GitHub. On the host run `git -C ~/.dotfiles pull --ff-only` and `git -C ~/ansible pull --ff-only` as appropriate. Review code carefully before pulling: Stow links are live.
 
@@ -103,7 +112,7 @@ Review and merge manually on GitHub. On the host run `git -C ~/.dotfiles pull --
 
 Both normal sandboxes and the Lab use `shared/github.mts` for GitHub repository URLs, exact branch grants, Git object ID and deletion checks, and the Git authorization header. Credentials are deliberately separate: the sandbox supplies its host login, while `lab/push.mts` receives only a scoped App token on stdin and cannot fall back to that login.
 
-Normal Gondolin sandboxes use `vm-github.mts` to mediate Git smart HTTPS. Its branch check does not filter Git objects. The outer QEMU Lab instead uses the same reverse Unix forwarding mechanism as inference with a separate socket, `git-remote-lab`, and a host-only GitHub App. The host serves filtered tip snapshots of `main` and `dev`, validates ordinary linear commits against the pinned tree, scans commits and PR text, and fixes the destination to `dev`. This preserves the real commit IDs without passing untrusted packs to host Git or sending omitted Ansible blobs to the VM. There is no general GitHub API, merge, approval, tag, deletion or other branch operation. Only paths in `sources.py` are allowed, not workflow edits, symlinks, binary files or merge/signed commits. Limits: 100 commits per push, 32 MiB encoded request, 1 MiB per changed text file and 8 MiB scan input. Fetch is not a full clone or history sync.
+Normal Gondolin sandboxes use `vm-github.mts` to mediate Git smart HTTPS. Its branch check does not filter Git objects. The outer QEMU Lab instead uses the same reverse Unix forwarding mechanism as inference with a separate socket, `git-remote-lab`, and a host-only GitHub App. The host serves filtered tip snapshots of `main` and `dev`, validates ordinary linear commits against the current upstream base, scans commits and PR text, and fixes the destination to `dev`. This preserves the real commit IDs without passing untrusted packs to host Git or sending omitted Ansible blobs to the VM. There is no general GitHub API, merge, approval, tag, deletion or other branch operation. Only paths in `sources.py` are allowed, not workflow edits, symlinks, binary files or merge/signed commits. Limits: 100 commits per push, 32 MiB encoded request, 1 MiB per changed text file and 8 MiB scan input. Fetch is not a full clone or history sync.
 
 ## Changes and recovery
 

@@ -32,8 +32,11 @@ def request(repo, op, **fields):
         return result['result']
 
 
+def is_ancestor(base, head):
+    return sp.run(['git', 'merge-base', '--is-ancestor', base, head], stderr=sp.DEVNULL).returncode == 0
+
+
 def commits(base, head):
-    git('merge-base', '--is-ancestor', base, head)
     result = []
     for oid in git('rev-list', '--reverse', base + '..' + head).decode().splitlines():
         changes = []
@@ -78,7 +81,7 @@ def remote(repo):
                 pack = b64decode(request(repo, 'fetch', oid=oid))
                 git('index-pack', '--stdin', '--promisor', data=pack)
                 # Keep fetched snapshots shallow without truncating local history.
-                if sp.run(['git', 'merge-base', '--is-ancestor', oid, 'dev']).returncode != 0:
+                if not is_ancestor(oid, 'dev'):
                     shallow = Path(git('rev-parse', '--git-path', 'shallow').decode().strip())
                     with shallow.open('a') as f:
                         f.write(oid + '\n')
@@ -93,8 +96,14 @@ def remote(repo):
                 sys.exit('Stale dev lease')
             head = git('rev-parse', DEV).decode().strip()
             if not dry_run and old != head:
+                main = state['refs']['main']
+                base = old or main
+                if not is_ancestor(base, head):
+                    if not lease or not is_ancestor(main, head):
+                        sys.exit('Fetch and rebase onto current dev, or use --force-with-lease from current main')
+                    base = main
                 request(repo, 'push', ref=DEV, old=old, head=head, lease=lease,
-                        commits=commits(state['base'], head))
+                        base=base, commits=commits(base, head))
             print('ok ' + DEV + '\n', flush=True)
         else:
             sys.exit('Unsupported Git remote operation')
