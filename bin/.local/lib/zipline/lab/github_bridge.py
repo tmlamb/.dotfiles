@@ -28,9 +28,10 @@ def handle(lab, tmp, request):
     path = lab / 'sources.json'
     state = json.loads(path.read_text())
     info = state[repo]
-    base = info.get('pushed', info['base'])
     if op == 'list':
-        return {'refs': refs(repo), 'base': base}
+        tips = refs(repo)
+        # Older guest helpers use this field to select the commit range.
+        return {'refs': tips, 'base': tips.get('dev', tips['main'])}
     if op in ('create', 'edit'):
         title, body = request.get('title'), request.get('body')
         if not title and (op == 'create' or not body):
@@ -51,10 +52,13 @@ def handle(lab, tmp, request):
         if not oid or oid not in (main, dev):
             raise ValueError('Only current main and dev tips are available')
         return b64encode(snapshot(root, repo, oid)[0]).decode()
-    if request['ref'] != 'refs/heads/dev' or request['old'] != dev or info['expected'] != dev:
+    if request['ref'] != 'refs/heads/dev' or request['old'] != dev or request.get('lease') not in (None, dev):
         raise ValueError('Refusing a non-dev update or stale lease')
-    if dev and dev != base and (not info['hard'] or request.get('lease') != dev):
-        raise ValueError('After hard reset, fetch origin dev and use --force-with-lease')
+    # Reconstruct normal pushes on the live dev tip, not the installation
+    # snapshot. Only an explicit lease permits replacing dev from current main.
+    base = request.get('base', dev or main)
+    if base != (dev or main) and not (base == main and request.get('lease') == dev):
+        raise ValueError('Rebase onto current dev or use --force-with-lease from current main')
     head = validate(root, repo, base, request['commits'])
     if request['head'] != head or head == dev:
         raise ValueError('Invalid or unchanged dev tip')
@@ -62,7 +66,7 @@ def handle(lab, tmp, request):
         scan(root, git(root, 'log', '--reverse', '--format=raw', '-p', '--no-color', '--no-ext-diff',
                        '--no-textconv', '--no-renames', base + '..' + head))
     app.push(root, repo, request['ref'], dev, head)
-    info.update(expected=head, pushed=head, hard=False)
+    info['expected'] = head
     new = path.with_suffix('.tmp')
     new.write_text(json.dumps(state))
     new.replace(path)
@@ -70,8 +74,7 @@ def handle(lab, tmp, request):
 
 
 def serve(listener, lab, tmp):
-    # Serial processing makes the lease check and update indivisible across
-    # guest requests. Never send tracebacks, upstream errors or tokens back.
+    # Never send tracebacks, upstream errors or tokens back.
     while listener.fileno() >= 0:
         conn, _ = listener.accept()
         with conn:
