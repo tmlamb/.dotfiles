@@ -32,7 +32,7 @@ portable() (
     export HOME=$home GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
     unset TMUX TMUX_PANE XDG_CONFIG_HOME XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS SSH_AUTH_SOCK PI_CODING_AGENT_DIR
     unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
-    for file in install stowdirs bin/.local/scripts/{sandbox,zipline} "$lib"/*.sh "$lib"/host/*.sh tests/*.sh; do
+    for file in install stowdirs .githooks/post-merge bin/.local/scripts/{dotfiles-update,sandbox,zipline} "$lib"/*.sh "$lib"/host/*.sh tests/*.sh; do
         bash -n "$file"
     done
     check 'Guest Zsh entry point' zsh -fn "$lib/profile/.zshrc"
@@ -42,7 +42,7 @@ portable() (
     # Check shared library variables in the complete Zipline entry point.
     check 'ShellCheck: Zipline and its libraries' shellcheck -s bash -ax -P "$lib" bin/.local/scripts/zipline
     check 'ShellCheck: sandbox and tests' shellcheck -s bash -x -P tests -P "$lib" \
-        install stowdirs bin/.local/scripts/sandbox "$lib/sandbox-agent.sh" tests/*.sh
+        install stowdirs .githooks/post-merge bin/.local/scripts/{dotfiles-update,sandbox} "$lib/sandbox-agent.sh" tests/*.sh
     check 'Doctor and updater fixtures' python3 -ISB tests/sandbox-doctor.py -v DoctorTest UpdaterTest
     check 'Zipline types' pi/node_modules/.bin/tsc -p "$lib"
     check 'Workspace, window, disk and controller contracts' node --test tests/zipline-{core,host,tasks}.mjs
@@ -75,6 +75,7 @@ printf 'Installed-host checks\n'
 check 'Read-only doctor entry point' python3 -ISB tests/sandbox-doctor.py -v InstalledDoctorTest
 check 'Broker systemd unit compatibility' systemd-analyze --user verify pi-broker/.config/systemd/user/pi-broker.{socket,service}
 check 'Broker service restrictions, private activation, interrupted stream and restart' bash tests/sandbox-broker-unit.sh
+check 'Dotfiles updates and stale links' bash tests/dotfiles-update.sh
 check 'Stow installation and state separation' bash tests/sandbox-reinstall.sh
 check 'Sandbox and Host picker flows' bash tests/workspace-sandbox.sh
 check 'Zipline contexts, session identity and terminal lifecycle' bash tests/zipline-sandbox.sh

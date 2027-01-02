@@ -19,6 +19,9 @@ test('VM Pi profile selects named resources and primitive preferences, never log
   put('.pi/agent/settings.json', JSON.stringify({ defaultProvider: 'fixture', defaultModel: 'model',
     hideThinkingBlock: false, shellCommandPrefix: 'secret', packages: ['secret'], extensions: ['secret'],
     theme: { nested: 'secret' }, apiKey: 'secret' }));
+  const bindings = JSON.stringify({ 'tui.altScreen.halfPageUp': 'ctrl+u', 'tui.altScreen.halfPageDown': 'ctrl+d' });
+  put('.dotfiles/pi/.pi/agent/keybindings.json', bindings);
+  symlinkSync(join(home, '.dotfiles/pi/.pi/agent/keybindings.json'), join(home, '.pi/agent/keybindings.json'));
   put('.pi/agent/extensions/zipline.ts', 'indicator');
   put('.agents/skills/expo-router/SKILL.md', 'skill');
   put('.agents/skills/teach/SKILL.md', 'teach');
@@ -41,6 +44,7 @@ test('VM Pi profile selects named resources and primitive preferences, never log
   const result = piProfile(home);
   assert.deepEqual(result.defaults, { defaultProvider: 'fixture', defaultModel: 'model', hideThinkingBlock: false });
   assert.deepEqual(result.files, {
+    'keybindings.json': bindings,
     'extensions/zipline.ts': 'indicator', 'skills/expo-router/SKILL.md': 'skill',
     'skills/teach/SKILL.md': 'teach', 'skills/teach/MISSION-FORMAT.md': 'mission',
     'skills/new-skill/SKILL.md': 'new', 'skills/new-skill/scripts/run.mjs': 'script',

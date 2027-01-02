@@ -1,0 +1,14 @@
+#!/usr/bin/bash -p
+set -euo pipefail
+unset CDPATH
+cd -P -- "${DOTFILES:-$HOME/.dotfiles}"
+if [[ ! -e .git || $(git symbolic-ref -q HEAD) != refs/heads/main ]]; then
+    printf 'dotfiles-update: expected a main checkout at %s\n' "$PWD" >&2
+    exit 1
+fi
+
+# Run the refreshed installer ourselves, even on a no-op pull. Git ignores
+# post-merge failures, but callers of this command need the real exit status.
+DOTFILES_UPDATING=1 git pull --ff-only
+export DOTFILES=$PWD
+exec ./stowdirs --apply

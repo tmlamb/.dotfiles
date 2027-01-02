@@ -216,7 +216,7 @@ async function setupPi() {
     if (app) await run(['sh', '-ec', 'cat >/run/agent/bin/task-pr; chmod 755 /run/agent/bin/task-pr'],
       readFileSync(`${import.meta.dirname}/guest/task-pr.cjs`));
     // Keep /run/agent itself writable for the socket and pane notification FIFOs.
-    await readOnly(...['bin', 'broker.ts', 'AGENTS.md', 'extensions', 'pi-skills', 'skills'].map(name => `/run/agent/${name}`));
+    await readOnly(...['bin', 'broker.ts', 'AGENTS.md', 'keybindings.json', 'extensions', 'pi-skills', 'skills'].map(name => `/run/agent/${name}`));
     // Use the existing Pi extension unmodified. This relay runs only in the VM.
     const relay = vm.exec([...user, 'node', '-e', guestScript('relay.cjs'), broker.token.toString('hex')], { stdout: 'pipe', stderr: 'inherit' });
     const ready = await Promise.race([once(relay.stdout, 'data'), relay.then(() => null)]);
