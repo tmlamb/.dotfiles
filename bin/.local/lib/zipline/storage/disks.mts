@@ -44,7 +44,7 @@ export async function backup(dir: string) {
 }
 
 function revoke(dir: string) {
-  for (const suffix of ['network.json', 'refresh']) rmSync(`${dir}/${image}.${suffix}`, { force: true });
+  for (const suffix of ['network.json', 'refresh', 'task.json', 'task.tmp', 'owner.json', 'cleanup.json']) rmSync(`${dir}/${image}.${suffix}`, { force: true });
 }
 export async function reset(dir: string, choice: string, expected: string) {
   if (!expected) throw Error('missing disk selection');

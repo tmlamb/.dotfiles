@@ -1,0 +1,10 @@
+[Unit]
+Description=Check delegated PRs and clean verified merged Zipline workspaces
+ConditionPathExists=%h/.config/zipline/task-app.json
+
+[Service]
+Type=oneshot
+UMask=0077
+NoNewPrivileges=yes
+ExecStart=%h/.local/scripts/zipline task cleanup
+StandardOutput=null

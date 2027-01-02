@@ -4,6 +4,8 @@ See [architecture and development](zipline-architecture.md) for module boundarie
 
 Start with a disposable project. Sandbox changes stay on a private disk, not in the host checkout. Host mode runs directly on the workstation. Never use live Stow-managed dotfiles as a test project.
 
+For Ctrl-Q, detached Pi workers, multi-repo delegation and optional GitHub App publishing, see [delegated tasks](zipline-delegation.md). The repository allowlist is empty by default.
+
 ## Zipline (recommended)
 
 Run `zipline` or `zl` for the initial workspace picker. On a session row, the footer shows that session’s mode and **Shift-Tab** does nothing. On a directory row, **Shift-Tab** cycles the new-session mode without clearing the search or moving the selection:

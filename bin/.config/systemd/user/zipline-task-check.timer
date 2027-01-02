@@ -1,0 +1,9 @@
+[Unit]
+Description=Check managed Zipline PRs for merges
+
+[Timer]
+OnStartupSec=2min
+OnUnitInactiveSec=5min
+
+[Install]
+WantedBy=timers.target

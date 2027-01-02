@@ -128,6 +128,23 @@ attach() {
                 local channel
                 channel=$(od -An -N12 -tx1 /dev/urandom | tr -d ' ')
                 events=("$id" "$channel" "$cli")
+                if [[ $mode == --agent && ${2:-} == orchestrator ]]; then
+                    jq -e '.kind == "directory" and .profile == null and .selected == (.workspaces + "/zipline-orchestrator")' \
+                        <<<"$scope" >/dev/null || die 'invalid orchestration scope'
+                    local tasks=$HOME/.local/state/zipline/tasks workspaces
+                    workspaces=$(jq -er .workspaces <<<"$scope")
+                    mkdir -p "$tasks"
+                    /usr/bin/python3 -ISB "$lib/tasks.py" serve "$workspaces" "$id" "$cli" </dev/null >>"$tasks/broker.log" 2>&1 &
+                    # shellcheck disable=SC2016 # Install and run the client inside the guest only.
+                    set -- bash -ec 'mkdir -p /run/tasks; printf "%s\n" "$1" >/run/tasks/task; chmod 700 /run/tasks/task; exec pi -c --append-system-prompt "$2"' \
+                        orchestrator "$(<"$lib/guest/task.cjs")" "$(<"$lib/orchestrator.md")"
+                elif [[ $mode == --agent && ${2:-} =~ ^[0-9a-f]{16}$ ]]; then
+                    [[ $cwd == */agent-"$2" ]] || die 'unexpected task workspace'
+                    local prompt=$HOME/.local/state/zipline/tasks/$2.prompt
+                    [[ -s $prompt ]] || die 'missing task instructions'
+                    set -- pi "$(<"$prompt")"
+                    rm -- "$prompt"
+                fi
             fi
             if [[ $mode == --lab ]]; then
                 jq -e '.profile == "lab"' <<<"$scope" >/dev/null || die 'not a Lab workspace'
@@ -183,6 +200,20 @@ export_vm() {
 }
 
 case $1 in
+    audit)
+        # Private entry point. The reaper holds the disk flock. Boot trusted
+        # tools, never the worker image; journal replay touches only a copy.
+        [[ $2 =~ ^[0-9a-f]{64}$ ]] || die 'invalid task disk'
+        src=$root/vms/$2
+        [[ $(vm_state "$2") == stopped ]] || die 'task VM busy'
+        tmp=$(mktemp -d "$root/.audit.XXXXXXXX")
+        trap 'rm -rf -- "$tmp"' EXIT
+        cp --reflink=auto --sparse=always -- "$src/root.ext4" "$tmp/worker.ext4"
+        cp -- "$src/root.ext4.origin.json" "$tmp/origin.json"
+        cp --reflink=auto --sparse=always -- "$template" "$tmp/root.ext4"
+        cp -- "$lib/audit-qemu" "$tmp/qemu"
+        chmod 700 "$tmp/qemu"
+        vm_task audit "$tmp" --disk "$tmp/root.ext4" ;;
     ensure-profile) build_profile --auto ;;
     build-profile) build_profile ;;
     prepare-template) build_profile --reuse ;;

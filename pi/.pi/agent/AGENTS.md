@@ -14,3 +14,8 @@ These are common instructions for agents across all scenarios.
 - When making technical decisions, do not give much weight to development cost.
   Instead prioritize quality, simplicity, rubustness, scalability, and long term
   maintainability.
+
+- Always favor tools, libraries, and platforms that allow all configuration to
+  be done in code, rather than through a GUI or web interface. This ensures that
+  the project can be fully automated and easily reproduced. Use configuration in
+  code files (e.g., YAML, JSON, TOML, etc.) whenever possible.

@@ -1,0 +1,7 @@
+#!/usr/bin/bash -p
+set -eu
+# The SDK supplies the trusted root drive first. Never probe the format of
+# worker-controlled bytes or let firmware select the extra disk for boot.
+file=$(dirname "$(realpath "$0")")/worker.ext4
+exec /usr/bin/qemu-system-x86_64 "$@" -drive "if=none,id=worker,format=raw,file=${file//,/,,}" \
+    -device virtio-blk-device,drive=worker

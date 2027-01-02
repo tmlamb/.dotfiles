@@ -179,9 +179,27 @@ function keepReason(base: string, context: string, root: string, path: string, b
   return '';
 }
 
+// Delegation must never reuse a checkout or prefer an unpublished local default.
+export function taskTree(root: string, id: string) {
+  const branch = `agent/${id}`, path = `${root}/agent-${id}`;
+  if (!/^[a-f0-9]{16}$/.test(id) || realpathSync.native(root) !== root ||
+      !lstatSync(`${root}/.bare`).isDirectory() || !lstatSync(`${root}/.git`).isFile() ||
+      required(root, 'rev-parse', '--absolute-git-dir') !== `${root}/.bare` ||
+      lstatSync(path, { throwIfNoEntry: false })) throw Error('unsafe task repository or existing checkout');
+  const head = required(root, 'ls-remote', '--symref', 'origin', 'HEAD', `refs/heads/${branch}`);
+  const match = /^ref: refs\/heads\/([^\s]+)\tHEAD\n([a-f0-9]{40,64})\tHEAD$/.exec(head);
+  if (!match || match[1] === branch) throw Error('missing remote default or existing task branch');
+  const [, base, commit] = match;
+  required(root, 'fetch', '--no-tags', '--no-recurse-submodules', 'origin', `refs/heads/${base}`);
+  if (required(root, 'rev-parse', '--verify', 'FETCH_HEAD') !== commit) throw Error('remote changed during fetch; retry');
+  required(root, 'worktree', 'add', '--no-track', '-b', branch, '--', path, commit);
+  return { repo_root: root, worktree_dir: path, base, commit };
+}
+
 export function gitTask([action, ...args]: string[]) {
   switch (action) {
     case 'exec': return execGit(args);
+    case 'task-tree': return console.log(JSON.stringify(taskTree(args[0], args[1])));
     case 'clone': return console.log(clone(args[0], args[1], args[2]));
     case 'prepare': return console.log(prepare(args[0], args[1], args[2]));
     case 'sync': return console.log(syncPlan(args[0], args[1], args[2]));

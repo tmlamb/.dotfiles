@@ -8,7 +8,7 @@ export interface WorkspaceRequest {
   kind: 'workspace'; disk: string; socket: string; session: string;
   rawScope: string; scope: Scope; sources: Source[]; forward?: string;
 }
-export type Request = WorkspaceRequest | { kind: 'base' | 'profile' | 'recovery'; disk: string }
+export type Request = WorkspaceRequest | { kind: 'base' | 'profile' | 'recovery' | 'audit'; disk: string }
   | { kind: 'prepare'; disk: string; archive: string };
 
 export const generation = config.image.generation;
@@ -24,7 +24,7 @@ export function parseRequest([kind, ...args]: string[]): Request {
   if (kind === 'base') return { kind, disk: baseImage };
   const { disk, socket, session, scope: rawScope, sources, forward, archive } = values;
   if (typeof disk !== 'string' || !isAbsolute(disk)) throw new Error('Missing VM disk');
-  if (kind === 'profile' || kind === 'recovery') return { kind, disk };
+  if (kind === 'profile' || kind === 'recovery' || kind === 'audit') return { kind, disk };
   if (kind === 'prepare' && typeof archive === 'string' && isAbsolute(archive)) return { kind, disk, archive };
   if (kind !== 'workspace' || typeof socket !== 'string' || !isAbsolute(socket) ||
       typeof session !== 'string' || !/^\$\d+$/.test(session) || typeof rawScope !== 'string' ||

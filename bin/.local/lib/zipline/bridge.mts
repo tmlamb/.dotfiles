@@ -11,6 +11,8 @@ function rows(lines: string[]) { for (const line of lines) console.log(line); }
 async function dispatch([action, ...args]: string[]) {
   const [path, arg, ...rest] = args;
   switch (action) {
+    case 'task-branches': return (await import('./task-github.mts')).cleanupBranches(input(), path === 'remove');
+    case 'task-check': return json(await (await import('./task-github.mts')).checkPulls(path, arg));
     case 'git': return (await import('./host/git.mts')).gitTask(args);
     case 'windows': return (await import('./host/windows.mts')).launch(args);
     case 'editor': return console.log((await import('./shared/config.mts')).sessionEditor(args));

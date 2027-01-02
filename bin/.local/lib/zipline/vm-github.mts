@@ -5,7 +5,7 @@ import { promisify } from 'node:util';
 import { allowsUpdate, gitAuthorization, githubGrant, type GitHubGrant } from './shared/github.mts';
 
 const run = promisify(execFile);
-async function githubToken() {
+async function githubToken(_repo: string) {
   const { stdout } = await run('/usr/bin/gh', ['auth', 'token', '--hostname', 'github.com'], {
     cwd: '/', timeout: 10000, maxBuffer: 8192,
     env: { HOME: process.env.HOME, PATH: '/usr/bin', GH_PROMPT_DISABLED: '1',
@@ -30,14 +30,14 @@ export function allowedUpdate(body: Buffer, grant: GitHubGrant) {
   return allowsUpdate(grant, Buffer.from(update[3], 'latin1'), update[1], update[2]);
 }
 
-interface Route { method: 'GET' | 'POST'; service: string; grant: GitHubGrant }
+interface Route { repo: string; method: 'GET' | 'POST'; service: string; grant: GitHubGrant }
 export function githubHooks(grants: { repo: string; branch: string | null }[], { token = githubToken, send = fetch } = {}) {
   const routes = new Map<string, Route>();
   for (const { repo, branch } of grants) {
     const grant = githubGrant(repo, branch);
     for (const service of ['git-upload-pack', 'git-receive-pack']) {
-      routes.set(`${grant.url}/info/refs?service=${service}`, { method: 'GET', service, grant });
-      routes.set(`${grant.url}/${service}`, { method: 'POST', service, grant });
+      routes.set(`${grant.url}/info/refs?service=${service}`, { repo, method: 'GET', service, grant });
+      routes.set(`${grant.url}/${service}`, { repo, method: 'POST', service, grant });
     }
   }
   return { grantFor: (url: string) => routes.get(url)?.grant.id, async onRequest(request: Request) {
@@ -67,9 +67,9 @@ export function githubHooks(grants: { repo: string; branch: string | null }[], {
       }
     }
     try {
-      headers.authorization = gitAuthorization(await token());
+      headers.authorization = gitAuthorization(await token(route.repo));
     } catch {
-      return denied('GitHub login unavailable. Run gh auth login on the host');
+      return denied(token === githubToken ? 'GitHub login unavailable. Run gh auth login on the host' : 'Task GitHub App unavailable');
     }
     try {
       const result = await send(request.url, { method, headers, body, redirect: 'error', signal: AbortSignal.timeout(120000) });

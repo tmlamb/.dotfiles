@@ -117,7 +117,7 @@ setup_project_windows() {
     esac
     IFS=$'\t' read -r server sid first < <(tmux display-message -pt "$name:" $'#{socket_path}\t#{session_id}\t#{pane_id}') || die 'cannot identify session'
     zipline_query windows "$backend" "$server" "$sid" "$first" "$ZIPLINE_AGENT" "$ZIPLINE_EDITOR" \
-        "$WORKSPACES" "$selected" "$context" "${4:-repository}" "${5:-null}" "$ZIPLINE_SANDBOX_FORWARD" || die 'cannot create session windows'
+        "$WORKSPACES" "$selected" "$context" "${4:-repository}" "${5:-null}" "$ZIPLINE_SANDBOX_FORWARD" "${delegation:-}" || die 'cannot create session windows'
 }
 
 setup_worktree_windows() { setup_project_windows "$1" "$2" '' member; }
@@ -177,6 +177,9 @@ open_tmux_session() {
             elif [[ $sandboxed == true && $launch == directory ]]; then
                 setup_project_windows "$sid" "$selected" '' directory "$policy" || die 'cannot configure directory'
             fi
+            if [[ -n ${delegation:-} ]]; then
+                tmux set-option -t "$sid" @zipline-delegation "$delegation" || die 'cannot mark delegated session'
+            fi
             tmux set-option -ut "$sid" @zipline-initializing || die 'cannot finish session setup'
             trap - EXIT
             printf '%s\n' "$sid"
@@ -186,10 +189,18 @@ open_tmux_session() {
             printf 'Zipline: session setup failed. No workspace opened.\n' >&2
             dismiss_launch_error
         }
+    elif [[ $launch == task ]]; then
+        die 'task session already exists'
+    elif [[ ${delegation:-} == orchestrator ]]; then
+        [[ $(tmux show-options -qv -t "$target" @zipline-delegation) == orchestrator ]] || die 'not an orchestrator session'
     fi
 
     [[ $target =~ ^\$[0-9]+$ ]] || die 'session no longer exists'
     check_session_mode "$selected_name" "$launch" "$selected" "$policy" "$target"
+    if [[ $launch == task ]]; then
+        printf '%s\n' "$target"
+        return
+    fi
     connect_tmux_session "$target"
 }
 

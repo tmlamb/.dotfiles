@@ -25,9 +25,12 @@ export function windowPlan(scope: Layout, backend: 'host' | 'vm') {
 
 // tmux expands formats in -c and -n even when passed as separate arguments.
 const literal = (value: string) => value.replaceAll('#', '##');
-export function launch([backend, socket, session, first, agent, editor, root, selected, context, kind, policy, port]: string[]) {
+export function launch([backend, socket, session, first, agent, editor, root, selected, context, kind, policy, port, delegation = '']: string[]) {
   if (!/^\$\d+$/.test(session) || !socket.startsWith('/')) throw new Error('Missing tmux target');
   const tmux = tmuxAt(socket);
+  if (delegation && (backend !== 'vm' || agent !== 'pi' || (delegation === 'orchestrator'
+    ? kind !== 'directory' || selected !== `${root}/zipline-orchestrator`
+    : !/^[a-f0-9]{16}$/.test(delegation) || !selected.endsWith(`/agent-${delegation}`)))) throw Error('invalid delegated launch');
   if (kind === 'member') {
     context = matchingContexts(root, selected, true)[0] ?? '';
     kind = 'repository';
@@ -87,6 +90,7 @@ export function launch([backend, socket, session, first, agent, editor, root, se
       // argv and the pinned entry point. Never retry a failure as a host command.
       const command = ['/usr/bin/bash', '-p', `${lib}/sandbox-agent.sh`, `--session-${role}`];
       if (role !== 'shell') command.push(role === 'agent' ? agent : editor);
+      if (role === 'agent' && delegation) command.push(delegation);
       if (!index) {
         if (role === 'editor') tmux('set-option', '-wt', first, 'remain-on-exit', 'failed');
         tmux('respawn-pane', '-k', '-t', first, '-c', literal(cwd), ...command);
@@ -98,7 +102,7 @@ export function launch([backend, socket, session, first, agent, editor, root, se
       if (role !== 'shell') tmux('send-keys', '-t', pane, `set -o ignoreeof; ${role === 'editor' ? `${editor} .` : agent}`, 'Enter');
     }
     if (role === 'agent' && agent === 'pi') tmux('set-option', '-pt', pane, '@zipline-pi', '1');
-    if (index === focus) target = pane;
+    if (delegation ? role === 'agent' : index === focus) target = pane;
   }
   tmux('select-window', '-t', target);
 }

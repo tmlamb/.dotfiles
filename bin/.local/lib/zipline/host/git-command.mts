@@ -3,7 +3,7 @@ import { filterOverrides, transports } from './git-policy.mts';
 
 const file = '/usr/bin/git';
 const localOperations = new Set(['branch', 'bundle', 'check-ref-format', 'config', 'for-each-ref',
-  'merge', 'merge-base', 'rev-parse', 'show-ref', 'status', 'symbolic-ref', 'worktree']);
+  'merge', 'merge-base', 'update-ref', 'rev-parse', 'show-ref', 'status', 'symbolic-ref', 'worktree']);
 const events = ['post-checkout', 'post-merge', 'post-index-change', 'reference-transaction',
   'pre-auto-gc', 'pre-merge-commit', 'prepare-commit-msg', 'commit-msg', 'post-commit'];
 const config = (values: string[]) => values.flatMap(value => ['-c', value]);
@@ -29,7 +29,7 @@ function command(argv: string[]) {
   const [operation, subcommand, flag] = argv.slice(offset);
   const dir = offset ? argv[1] : '.';
   const env = environment();
-  if (operation === 'fetch' || operation === 'clone') {
+  if (operation === 'fetch' || operation === 'clone' || operation === 'ls-remote') {
     let settings = '';
     if (env.GIT_ALLOW_PROTOCOL === undefined) {
       const result = tryRun(file, ['--no-pager', '-C', dir, 'config', '--null', '--get-regexp',

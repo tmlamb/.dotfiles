@@ -11,6 +11,7 @@ import config from './runtime.json' with { type: 'json' };
 import { workspaceIngress } from './vm-ingress.mts';
 import { gitSummary } from './vm-usage.mts';
 import { githubGrant } from './shared/github.mts';
+import { publishingFor } from './task-github.mts';
 import { networkPolicy } from './vm-network.mts';
 import { listenNetwork } from './vm-control.mts';
 import { installPi, piProfile } from './vm-pi.mts';
@@ -18,6 +19,7 @@ import { capture, stream } from './shared/process.mts';
 import { bundle } from './host/git-command.mts';
 import { chmodSync, existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { once } from 'node:events';
+import { dirname } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -41,7 +43,7 @@ async function timed<T>(phase: string, operation: () => Promise<T>): Promise<T> 
 }
 const { create, createHttpHooks, IngressGateway } = await loadGondolin(runtime);
 // The stock QEMU kernel ships matching netfilter/bridge modules; krun's does not.
-const qemuPath = arch ? `${import.meta.dirname}/lab/qemu` : '/usr/bin/qemu-system-x86_64';
+const qemuPath = kind === 'audit' ? `${dirname(disk)}/qemu` : arch ? `${import.meta.dirname}/lab/qemu` : '/usr/bin/qemu-system-x86_64';
 if (!existsSync(qemuPath)) throw new Error('Install qemu-system-x86 first');
 const build = kind === 'base';
 const profile = request.kind === 'prepare' ? request.archive : `${runtime}/profile-v${generation}.tar.gz`;
@@ -60,7 +62,9 @@ if (fresh) {
 
 const sources = workspace?.sources ?? [];
 const github = sources.filter(source => source.repo);
+const app = fresh && !arch && workspace ? publishingFor(sources, disk) : undefined;
 const policy = workspace && networkPolicy(sources, `${disk}.network.json`, {
+  app,
   attached: () => Number(tmux('display-message', '-p', '-t', `${workspace.session}:`, '#{session_attached}')) > 0,
 });
 const resources: {
@@ -85,7 +89,7 @@ const vm = await timed('Gondolin creation', () => create({
   ...(broker && { tcp: { hosts: { 'broker.internal:9000': `127.0.0.1:${broker.port}` } } }),
   ...(policy && { allowWebSockets: false, dns: { mode: 'synthetic' },
     httpHooks: createHttpHooks({ allowedHosts: policy.hosts(), blockInternalRanges: true, ...policy.hooks }).httpHooks }),
-  ...((kind === 'recovery' || kind === 'prepare') && { allowWebSockets: false,
+  ...((kind === 'recovery' || kind === 'prepare' || kind === 'audit') && { allowWebSockets: false,
     httpHooks: { isRequestAllowed: () => false, isIpAllowed: () => false } }),
 }));
 const { run, readOnly, buildProfile, installSoftware, refreshProfile } = guestTools(vm, disk, profile);
@@ -209,6 +213,8 @@ async function setupPi() {
     await run([...user, 'node', '-e', installPi], Buffer.from(JSON.stringify(piProfile(process.env.HOME!))));
     await run(['sh', '-ec', 'mkdir -p /run/agent/bin; cat >/run/agent/bin/pi; chmod 755 /run/agent/bin/pi'],
       readFileSync(`${import.meta.dirname}/profile/pi`));
+    if (app) await run(['sh', '-ec', 'cat >/run/agent/bin/task-pr; chmod 755 /run/agent/bin/task-pr'],
+      readFileSync(`${import.meta.dirname}/guest/task-pr.cjs`));
     // Keep /run/agent itself writable for the socket and pane notification FIFOs.
     await readOnly(...['bin', 'broker.ts', 'AGENTS.md', 'extensions', 'pi-skills', 'skills'].map(name => `/run/agent/${name}`));
     // Use the existing Pi extension unmodified. This relay runs only in the VM.
@@ -243,6 +249,11 @@ async function serve({ scope, session, forward, rawScope }: WorkspaceRequest) {
   if (fresh) renameSync(path, `${disk}.initializing`);
   saveOrigin(updated);
   if (fresh) renameSync(`${disk}.initializing`, disk);
+  if (app) {
+    const { dev, ino } = statSync(disk, { bigint: true });
+    writeFileSync(`${disk}.owner.json`, JSON.stringify({ session, owner: process.env.ZIPLINE_OWNER,
+      vm: vm.id, disk: `${dev}:${ino}`, sources }), { flag: 'wx', mode: 0o600, flush: true });
+  }
   const ingress = resources.ingress = workspaceIngress(vm, IngressGateway);
   if (forward) await ingress.change(forward, 'session');
   if (tmux('show-options', '-qv', '-t', session, '@zipline-sandbox') !== rawScope) {
@@ -281,6 +292,14 @@ try {
     case 'base': await run(['bash', '-ec', guestScript('build-base'), 'base', config.guest.pi, config.guest.pnpm]); break;
     case 'profile': await buildProfile(); break;
     case 'prepare': await installSoftware(); break;
+    case 'audit': {
+      const origin = JSON.parse(readFileSync(`${dirname(disk)}/origin.json`, 'utf8'));
+      const result = await vm.exec(['bash', '-ec', guestScript('task-audit'), 'offline', origin.context, ...origin.worktrees],
+        { signal: AbortSignal.timeout(30000), stderr: 'inherit' });
+      if (!result.ok) throw Error('Task disk needs review');
+      process.stdout.write(result.stdout);
+      break;
+    }
     case 'recovery': await recover(); break;
     case 'workspace': await serve(request); break;
   }

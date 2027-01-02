@@ -14,6 +14,8 @@ function shell(file: 'host.sh' | 'vm.sh', ...args: string[]) {
 }
 
 function main([cmd = '', ...args]: string[]) {
+  if (cmd === 'task') return shell('host.sh', 'task', ...args);
+  if (cmd === 'orchestrator' && !args.length) return shell('host.sh', 'orchestrator');
   if (cmd === 'lab') {
     if (!args.length) return shell('host.sh', 'picker', 'lab');
     if (args.length === 1 && args[0] === 'install') {

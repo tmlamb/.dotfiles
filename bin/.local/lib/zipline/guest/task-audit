@@ -1,0 +1,52 @@
+# Run once before stopping the worker, then from a clean, offline VM with
+# the stopped worker's disk attached as data. Never source worker scripts.
+set -euo pipefail
+context=$1; shift
+prefix=
+if [[ $0 == offline ]]; then
+    prefix=/mnt/worker
+    mkdir "$prefix"
+    mount -t ext4 -o noexec,nosuid,nodev /dev/vdb "$prefix"
+    mount -o remount,ro,noexec,nosuid,nodev "$prefix"
+elif [[ $0 == live ]]; then
+    sockets=(/tmp/nvim.root/*/nvim.*)
+    [[ ${#sockets[@]} == "$#" ]]
+    for socket in "${sockets[@]}"; do
+        [[ -S $socket ]]
+        modified=$(timeout 4 nvim --server "$socket" --remote-expr 'len(getbufinfo({"bufmodified": 1}))' 2>&1)
+        [[ $modified == 0 ]]
+    done
+fi
+export GIT_OPTIONAL_LOCKS=0 GIT_NO_LAZY_FETCH=1 GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=''
+git() { /usr/bin/git --no-replace-objects -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.untrackedCache=false -c core.filemode=true "$@"; }
+if [[ $context ]]; then
+    cd "$prefix$context"
+    [[ $(pwd -P) == "$prefix$context" ]]
+    shopt -s dotglob
+    files=(*)
+    [[ ${#files[@]} == 2 && -f AGENTS.md && -f .zipline.json && ! -L AGENTS.md && ! -L .zipline.json ]]
+    sha256sum AGENTS.md .zipline.json
+fi
+for tree do
+    cd "$prefix$tree"
+    [[ $(pwd -P) == "$prefix$tree" && -d .git && ! -L .git ]]
+    for path in worktrees modules rebase-merge rebase-apply MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD sequencer index.lock objects/info/alternates; do
+        [[ ! -e .git/$path ]]
+    done
+    branch=$(git symbolic-ref --short HEAD)
+    [[ $branch =~ ^agent/[a-f0-9]{16}$ ]]
+    refs=$(git for-each-ref --format='%(refname)')
+    [[ $refs == "refs/heads/$branch" || $refs == "refs/heads/$branch"$'\n'"refs/remotes/origin/$branch" ]]
+    unpublished=$(git rev-list --max-count=1 --all --reflog --not HEAD)
+    [[ -z $unpublished ]]
+    git ls-files -v --stage | awk '!/^H (100644|100755|120000) [a-f0-9]+ 0\t/ {exit 1}'
+    status=$(git status --porcelain --ignored --untracked-files=all --ignore-submodules=none)
+    [[ -z $status ]]
+    # Rebuild stat information independently of the potentially stale index.
+    tmp=$(mktemp -d)
+    GIT_INDEX_FILE=$tmp/index git read-tree HEAD
+    GIT_INDEX_FILE=$tmp/index git diff --quiet --no-ext-diff --no-textconv HEAD --
+    rm -f "$tmp/index"; rmdir "$tmp"
+    head=$(git rev-parse --verify HEAD)
+    printf '%s %s\n' "$branch" "$head"
+done

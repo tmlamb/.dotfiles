@@ -60,7 +60,7 @@ vm_task() (
     local task=$1 writable=$2 nonce server session key
     shift 2
     local -a net=()
-    if [[ $task == recovery || $task == prepare ]]; then net=(-p PrivateNetwork=yes); fi
+    if [[ $task == recovery || $task == prepare || $task == audit ]]; then net=(-p PrivateNetwork=yes); fi
     mkdir -p "$cache"
     nonce=$(< /proc/sys/kernel/random/uuid)
     key=$task-${nonce:0:8}

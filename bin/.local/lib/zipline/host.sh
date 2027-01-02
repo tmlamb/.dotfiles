@@ -20,6 +20,7 @@ source "$lib/tmux.sh" || exit 1
 # fzf callbacks and terminal handling together, outside the VM service.
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
     load_config "$1"
+    delegation=''
     require_command jq
     if [[ $1 == context && ${2:-} == list ]]; then list_contexts; exit; fi
     require_command git
@@ -27,6 +28,24 @@ if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
     if [[ $1 == sync ]]; then sync_current; exit; fi
     require_command fzf
     case $1 in
+        task) shift; exec /usr/bin/python3 -ISB "$lib/tasks.py" cli "$WORKSPACES" "$@" ;;
+        orchestrator)
+            ZIPLINE_SANDBOX=workspace ZIPLINE_AGENT=pi
+            delegation=orchestrator
+            selected=$WORKSPACES/zipline-orchestrator
+            (umask 077; mkdir -p -- "$selected") || die 'cannot create orchestration workspace'
+            [[ -z $(find "$selected" -mindepth 1 -print -quit) ]] || die 'orchestrator requires an empty host directory'
+            open_tmux_session "$selected" directory ;;
+        task-launch)
+            ZIPLINE_SANDBOX=workspace ZIPLINE_AGENT=pi
+            [[ $2 == "$WORKSPACES" && $3 =~ ^[a-f0-9]{16}$ ]] || die 'invalid task launch'
+            delegation=$3
+            if [[ $4 == "$WORKSPACES/agent-$3" ]]; then
+                mkdir -m 700 -- "$4" || die 'cannot create task context'
+                metadata=$(< /dev/stdin)
+                save_context "$4" "$metadata" || die 'cannot save task context'
+            fi
+            open_tmux_session "$4" task ;;
         picker) pick_workspace "${2:-sandbox}" ;;
         clone) create_repo_flow ;;
         worktree) open_worktree ;;

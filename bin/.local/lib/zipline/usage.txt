@@ -6,6 +6,14 @@ Usage: zipline [directory | command]
   lab              Open the same picker with Lab preselected
   lab install      Build the shared Arch template (once, before first Lab launch)
   --no-agent DIR   Open a development directory without Pi or the broker
+  orchestrator     Open the persistent delegation sandbox (Ctrl-Q)
+  task repos       List approved repositories from ~/.config/zipline/delegates
+  task create REPO... < request.txt   Launch a detached worker or context
+  task list        List task records and cached PR status (not live VM state)
+  task check       Refresh recorded PR status without merging or deleting
+  task cleanup     Check merges and remove verified untouched task workspaces
+  task cleanup ID  Retry one reviewed task (allow prior visits, not attached users)
+  task retire ID   Release a task slot without deleting any workspace
   clone            Clone a repository and open its default worktree
   worktree         Select or add a worktree for the current or a chosen repo
   context          Manage a related context or create a new one

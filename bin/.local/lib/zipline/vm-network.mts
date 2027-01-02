@@ -7,7 +7,8 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { githubHooks } from './vm-github.mts';
 import { browserHook, clipboardHook } from './vm-desktop.mts';
 
-interface NetworkOptions { interfaces?: typeof networkInterfaces; attached?: () => boolean }
+import type { taskApp } from './task-github.mts';
+interface NetworkOptions { interfaces?: typeof networkInterfaces; attached?: () => boolean; app?: ReturnType<typeof taskApp> }
 interface Dial { protocol: string; hostname: string; port: number; ip: string; family: number }
 type Grant = 'session' | 'always';
 export type NetworkPolicy = ReturnType<typeof networkPolicy>;
@@ -26,14 +27,15 @@ for (const [address, prefix] of [['192.0.2.0', 24], ['198.51.100.0', 24], ['203.
   ['198.18.0.0', 15], ['224.0.0.0', 3]] as const) reserved.addSubnet(address, prefix);
 reserved.addSubnet('2001:db8::', 32, 'ipv6');
 
-export function networkPolicy(sources: Source[], file: string, { interfaces = networkInterfaces, attached = () => false }: NetworkOptions = {}) {
+export function networkPolicy(sources: Source[], file: string, { interfaces = networkInterfaces, attached = () => false, app }: NetworkOptions = {}) {
   const repos = sources.filter(s => s.repo);
-  const git = repos.length ? githubHooks(repos) : null;
+  const git = repos.length ? githubHooks(repos, { token: app?.token }) : null;
   const browse = browserHook(repos);
   const copy = clipboardHook(attached);
   const gitKeys = new Set(repos.map(s => `git:${s.repo}:${s.branch}`));
   const blocked = new Map<string, { count: number; time: string; method: string }>();
   let grants = new Map<string, Grant>();
+  if (app) for (const key of gitKeys) grants.set(key, 'session');
   function validate(key: unknown): asserts key is string {
     if (typeof key !== 'string' || !(key === 'web' || gitKeys.has(key) || origin(key) === key)) {
       throw new Error('Invalid grant');
@@ -98,6 +100,7 @@ export function networkPolicy(sources: Source[], file: string, { interfaces = ne
     // Check here too, before the host can obtain any credentials.
     async onRequest(request: Request) {
       const { hostname } = new URL(request.url);
+      if (hostname === 'task.internal') return app ? app.publish(request, permitted) : new Response(null, { status: 403 });
       if (hostname === 'browser.internal') return browse(request);
       if (hostname === 'clipboard.internal') return copy(request);
       if (!check(request)) return new Response('Zipline: blocked. Select the VM in the host picker and press Ctrl-E.\n', { status: 403 });

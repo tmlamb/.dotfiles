@@ -45,7 +45,8 @@ portable() (
         install stowdirs bin/.local/scripts/sandbox "$lib/sandbox-agent.sh" tests/*.sh
     check 'Doctor and updater fixtures' python3 -ISB tests/sandbox-doctor.py -v DoctorTest UpdaterTest
     check 'Zipline types' pi/node_modules/.bin/tsc -p "$lib"
-    check 'Workspace, window, disk and controller contracts' node --test tests/zipline-{core,host}.mjs
+    check 'Workspace, window, disk and controller contracts' node --test tests/zipline-{core,host,tasks}.mjs
+    check 'Delegated task authorization and registry' python3 -ISB tests/zipline-tasks.py
     for file in "$lib"/guest/*; do
         case $file in
             *.cjs) node --check "$file" ;;
@@ -81,6 +82,7 @@ check 'VM disk inventory, backup and restore' bash tests/zipline-vm-disks.sh
 check 'VM picker deletion, Git warnings and abandoned import cleanup' bash tests/zipline-vm.sh --delete
 check 'Default VM ownership and session lifetime' bash tests/zipline-vm.sh
 check 'VM context editors and shared disk' bash tests/zipline-vm.sh --context
+check 'Delegated context and interactive Pi worker' bash tests/zipline-tasks.sh
 check 'VM directory import confirmation and isolation' bash tests/zipline-vm.sh --directory
 check 'VM Pi turns, notifications and resume with fake provider' bash tests/zipline-vm.sh --pi
 check 'Live VM ports, Firefox and WebSocket reload from Pi edits' bash tests/zipline-vm.sh --browser
