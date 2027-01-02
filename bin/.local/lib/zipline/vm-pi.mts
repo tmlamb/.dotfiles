@@ -36,7 +36,7 @@ export function piProfile(home: string) {
     if (!lstatSync(resolved).isFile()) return;
     files[name] = readFileSync(resolved, 'utf8');
   }
-  include(join(agent, 'AGENTS.md'), 'AGENTS.md');
+  for (const name of ['AGENTS.md', 'keybindings.json']) include(join(agent, name), name);
   for (const name of extensions) include(join(agent, 'extensions', name), `extensions/${name}`);
   // Discover bundles by SKILL.md, not by name. Prune before descending so
   // unrelated files, nested checkouts and arbitrary symlink targets stay out.
