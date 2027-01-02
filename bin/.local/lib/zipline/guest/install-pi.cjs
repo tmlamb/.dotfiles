@@ -8,8 +8,11 @@ for (const [name, text] of Object.entries(files)) {
   fs.mkdirSync(path.dirname(target), { recursive: true });
   fs.writeFileSync(target, text, { mode: name.endsWith('.sh') ? 0o700 : 0o600 });
 }
-if (files['AGENTS.md'] && !fs.lstatSync(agent + '/AGENTS.md', { throwIfNoEntry: false })) {
-  fs.symlinkSync('/run/agent/AGENTS.md', agent + '/AGENTS.md');
+for (const name of ['AGENTS.md', 'keybindings.json']) {
+  const link = path.join(agent, name);
+  if (files[name] && !fs.lstatSync(link, { throwIfNoEntry: false })) {
+    fs.symlinkSync('/run/agent/' + name, link);
+  }
 }
 if (!defaults) process.exit(0);
 function read(file) {

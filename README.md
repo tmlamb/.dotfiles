@@ -13,6 +13,23 @@ For standalone recovery without Ansible, run as your own user from a trusted `~/
 
 Both commands are previews. Append `--apply` to the step you want to perform. `./stowdirs` previews the larger desktop and Git selection. Review the [reinstall order](docs/sandbox-recovery.md#reinstall-order-on-arch) for managed runtimes, optional profiles and broker activation. Neither command unstows existing packages or adopts conflicting files.
 
+## Updating the workstation
+
+After pulling these changes into your trusted host checkout on `main`, run once:
+
+```sh
+cd ~/.dotfiles
+./stowdirs                 # review the desktop selection and stale links
+./stowdirs --apply         # installs dotfiles-update in ~/.local/scripts
+git config --local core.hooksPath .githooks
+```
+
+The last command is optional. It replaces Git's hook directory for this clone (including linked worktrees), so check for existing hooks first. On `main`, a successful fast-forward or merge now runs `./stowdirs --apply`. A rebase or an already-up-to-date pull does not trigger `post-merge`. Git cannot undo a merge if Stow fails.
+
+Run **`dotfiles-update`** from anywhere to fast-forward `${DOTFILES:-$HOME/.dotfiles}` on `main` and synchronize once, even if already up to date or the hook is disabled. This command reports sync failures. Resolve conflicts manually and rerun it. For a custom package selection, export `STOW_FOLDERS` in the host shell for both update paths.
+
+Both installers preview stale links and remove them on `--apply` after Stow succeeds. Cleanup checks deletions (including old names) in the available Git history of selected packages. Only dangling links at the matching home path pointing back to that exact missing source qualify. Untracked deletions, history missing from shallow clones, and empty directories are not cleaned up.
+
 ## Sandbox
 
 Zipline defaults to one [persistent workspace VM](docs/sandbox.md#one-vm-per-workspace) per sandboxed tmux session. Install `bin`, `tmux`, `pi-broker` and QEMU/KVM, then run `bash bin/.local/lib/zipline/vm.sh install`. The picker and direct launches default to **Sandbox**. **Shift-Tab** cycles **Sandbox** (Alpine), **Host** (unsandboxed) and **Lab** (Arch). External web access starts denied except for grants you explicitly saved. VM files live on a private disk, **not** the host checkout. Use a clean committed worktree for first import. Unsupported directory policies fail closed.

@@ -33,7 +33,7 @@ Use `--tags node,zsh -K` for user runtimes and shell profiles. Corepack and the 
 
 ### Conflicts and interrupted installs
 
-The installer plans the entire selection with GNU Stow before applying it. It ignores ambient Stow configuration, honors package-local ignores and excludes common secret paths. Stow sees working-tree files, not just Git-tracked ones: start from a clean, trusted clone. A conflict stops the link step without unstowing or adopting files. Compare the reported paths, back up any private configuration outside the clone and resolve conflicts manually. Preview again, then rerun `--apply`. An interrupted filesystem write is not transactional; reruns can fill missing links. No step deletes stale links, replaces unmanaged runtimes or migrates account data.
+The installer plans the entire selection with GNU Stow before applying it. It ignores ambient Stow configuration, honors package-local ignores and excludes common secret paths. Stow sees working-tree files, not just Git-tracked ones: start from a clean, trusted clone. A conflict stops the link step without unstowing or adopting files. Compare the reported paths, back up any private configuration outside the clone and resolve conflicts manually. Preview again, then rerun `--apply`. An interrupted filesystem write is not transactional; reruns can fill missing links. After Stow succeeds, `--apply` removes matching dangling links for deleted or renamed files in the selected packages' available Git history. Review the preview first. See [workstation updates](../README.md#updating-the-workstation) for automatic synchronization. No step replaces unmanaged runtimes or migrates account data.
 
 ## Failed launch or interrupted session
 

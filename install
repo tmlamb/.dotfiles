@@ -10,7 +10,7 @@ usage() {
         'Usage: ./install [--apply] [--enable-broker]' \
         '       ./install --packages [--apply]' \
         '       ./install --list-packages  (effective Arch package names for Ansible)' \
-        'Default: preview only. --apply creates missing links without unstowing.' \
+        'Default: preview only. --apply creates missing links and prunes stale Git links.' \
         'Defaults: bin,pi-broker,pi,tmux,nvim,zsh,personal. Override with STOW_FOLDERS.' \
         '--packages checks the Arch manifest instead of linking files.' \
         '--enable-broker also reloads user units and enables the socket after linking.'
@@ -103,18 +103,43 @@ fi
 # Ignore ambient .stowrc (including --adopt and --override), while retaining
 # package-specific .stow-local-ignore files. Plan the entire set in one pass.
 empty=$(mktemp -d /tmp/dotfiles-stow.XXXXXXXX)
-trap 'rm -d -- "$empty"' EXIT
+trap 'rm -f -- "$empty/deleted"; rmdir -- "$empty"' EXIT
 cd "$empty"
 stow_cmd=(env -i PATH=/usr/bin LC_ALL=C HOME="$empty" /usr/bin/stow --dir="$repo" --target="$home" --no-folding
           '--ignore=(^|/)\.(env(\..*)?|npmrc|netrc|ssh|gnupg)' '--ignore=(^|/)\.local/state/sandbox')
 printf 'Checking Stow packages: %s\n' "$selection"
 "${stow_cmd[@]}" --simulate --verbose "${folders[@]}" || die 'resolve conflicts manually; no links were changed'
+if [[ $apply == true ]]; then
+    "${stow_cmd[@]}" "${folders[@]}"
+fi
+
+# Use deletion history rather than walking HOME or relying on ORIG_HEAD:
+# a failed sync must be retryable even after another pull. Archives have no history.
+if [[ -e $repo/.git ]]; then
+    env -i PATH=/usr/bin HOME="$empty" git -C "$repo" log --full-history -m --no-renames \
+        --diff-filter=D --format= --name-only -z HEAD -- "${folders[@]}" | sort -zu >"$empty/deleted"
+    while IFS= read -r -d '' path; do
+        [[ $path == */* ]] || continue
+        source_path=$repo/$path
+        link=$home/${path#*/}
+        [[ -L $link && ! -e $link && ! -e $source_path && ! -L $source_path ]] || continue
+        # Do not follow a redirected home directory or remove a differently named alias.
+        parent=${link%/*}
+        [[ $(realpath -e -- "$parent") == "$parent" ]] || continue
+        IFS= read -r -d '' target < <(readlink -z -- "$link")
+        if [[ $target != "$source_path" ]]; then
+            IFS= read -r -d '' relative < <(realpath -msz --relative-to="$parent" -- "$source_path")
+            [[ $target == "$relative" ]] || continue
+        fi
+        printf 'Stale link: %q -> %q\n' "$link" "$target"
+        if [[ $apply == true ]]; then unlink -- "$link"; fi
+    done <"$empty/deleted"
+fi
 if [[ $apply == false ]]; then
     if [[ $broker == true ]]; then printf 'Would enable and start pi-broker.socket.\n'; fi
-    printf 'Preview only. Repeat with --apply to create links.\n'
+    printf 'Preview only. Repeat with --apply to synchronize links.\n'
     exit 0
 fi
-"${stow_cmd[@]}" "${folders[@]}"
 if [[ $broker == true ]]; then
     for unit in pi-broker.socket pi-broker.service; do
         [[ $home/.config/systemd/user/$unit -ef $repo/pi-broker/.config/systemd/user/$unit ]] || die "unexpected $unit target"
